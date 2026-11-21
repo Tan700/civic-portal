@@ -1,0 +1,14 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const integrityController_js_1 = require("./integrityController.js");
+const validationMiddleware_js_1 = require("../../middleware/validationMiddleware.js");
+const authMiddleware_js_1 = require("../../middleware/authMiddleware.js");
+const client_1 = require("@prisma/client");
+const router = (0, express_1.Router)();
+router.get('/flags', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), integrityController_js_1.listFlags);
+router.get('/flags/:id', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), integrityController_js_1.getFlagById);
+router.post('/flags/:id/resolve', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.WARD_OFFICER, client_1.Role.SUPER_ADMIN), (0, validationMiddleware_js_1.validateRequest)({ body: integrityController_js_1.resolveFlagSchema }), integrityController_js_1.resolveFlag);
+router.get('/audits', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.AUDITOR, client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.WARD_OFFICER, client_1.Role.SUPER_ADMIN), integrityController_js_1.listAudits);
+router.post('/audits/:id/result', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.AUDITOR), (0, validationMiddleware_js_1.validateRequest)({ body: integrityController_js_1.auditResultSchema }), integrityController_js_1.recordAuditResult);
+exports.default = router;

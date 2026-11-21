@@ -1,0 +1,14 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const analyticsController_js_1 = require("./analyticsController.js");
+const authMiddleware_js_1 = require("../../middleware/authMiddleware.js");
+const client_1 = require("@prisma/client");
+const router = (0, express_1.Router)();
+router.get('/analytics/overview', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), analyticsController_js_1.getOverview);
+router.get('/analytics/ageing', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), analyticsController_js_1.getAgeing);
+router.get('/analytics/ward-league', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), analyticsController_js_1.getWardLeague);
+router.get('/analytics/officers', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), analyticsController_js_1.getOfficers);
+router.get('/analytics/hotspots', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), analyticsController_js_1.getHotspots);
+router.get('/analytics/sla', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), analyticsController_js_1.getSla);
+exports.default = router;

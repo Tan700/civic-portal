@@ -1,0 +1,3106 @@
+openapi: 3.1.0
+info:
+  title: Municipal Civic Complaint Management Platform API
+  version: 1.0.0
+  description: >
+    Production REST API specification for the municipal civic complaint backend.
+    Serves the Web Portal (PRD 1) and Mobile App (PRD 3).
+    All complaint visibility filtering is enforced through a centralized scope layer.
+    Every mutating request supports Idempotency-Key.
+servers:
+  - url: /api/v1
+    description: Current API version prefix
+
+security:
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT token obtained via /auth/otp/verify or /auth/refresh. Portal and mobile app tokens are distinct.
+    BotHmacAuth:
+      type: apiKey
+      in: header
+      name: X-Bot-Signature
+      description: HMAC-SHA256 signature calculated with shared bot secret and timestamp for service-to-service bot requests.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: Unique UUID token to prevent duplicate request execution on retries.
+    TenantIdHeader:
+      name: X-Tenant-Id
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Tenant identifier (defaults to default tenant if omitted).
+    ComplaintId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique identifier of the complaint.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - message
+        - requestId
+      properties:
+        code:
+          type: string
+          example: FORBIDDEN
+        message:
+          type: string
+          example: You do not have permission to access complaints outside your assigned ward.
+        requestId:
+          type: string
+          format: uuid
+          example: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+        details:
+          type: object
+          nullable: true
+          additionalProperties: true
+
+    UserRole:
+      type: string
+      enum:
+        - SUPER_ADMIN
+        - COMMISSIONER
+        - ZONE_OFFICER
+        - DEPARTMENT_HEAD
+        - WARD_OFFICER
+        - FIELD_OFFICER
+        - AUDITOR
+
+    ComplaintStatus:
+      type: string
+      enum:
+        - SUBMITTED
+        - SEEN
+        - ASSIGNED
+        - IN_PROGRESS
+        - RESOLVED_PENDING_APPROVAL
+        - RESOLVED
+        - ON_HOLD
+        - REOPENED
+        - REJECTED
+        - CLOSED_FAKE
+        - CLOSED_DUPLICATE
+        - CLOSED_NOT_IN_JURISDICTION
+
+    PriorityLevel:
+      type: string
+      enum:
+        - LOW
+        - MEDIUM
+        - HIGH
+        - CRITICAL
+
+    SlaState:
+      type: string
+      enum:
+        - ON_TIME
+        - NEAR_BREACH
+        - BREACHED
+        - ESCALATED
+
+    AttachmentKind:
+      type: string
+      enum:
+        - CITIZEN_PHOTO
+        - BEFORE_PHOTO
+        - AFTER_PHOTO
+        - AUDIT_PHOTO
+
+    DeviceStatus:
+      type: string
+      enum:
+        - PENDING
+        - APPROVED
+        - REVOKED
+
+    UserAssignment:
+      type: object
+      required:
+        - id
+        - role
+        - orgNodeId
+        - orgNodeName
+        - orgNodeType
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/UserRole'
+        orgNodeId:
+          type: string
+          format: uuid
+        orgNodeName:
+          type: string
+        orgNodeType:
+          type: string
+        departmentId:
+          type: string
+          format: uuid
+          nullable: true
+        departmentName:
+          type: string
+          nullable: true
+
+    User:
+      type: object
+      required:
+        - id
+        - tenantId
+        - phoneMasked
+        - name
+        - language
+        - active
+        - assignments
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        phoneMasked:
+          type: string
+          example: +91 ****** 9012
+        name:
+          type: string
+          example: Rajesh Sharma
+        email:
+          type: string
+          nullable: true
+          format: email
+        language:
+          type: string
+          enum: [en, mr]
+          default: en
+        active:
+          type: boolean
+        lastLoginAt:
+          type: string
+          format: date-time
+          nullable: true
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserAssignment'
+
+    OrgNode:
+      type: object
+      required:
+        - id
+        - tenantId
+        - code
+        - name
+        - type
+        - path
+        - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        code:
+          type: string
+          example: WARD-A
+        name:
+          type: string
+          example: Ward A (Colaba)
+        type:
+          type: string
+          example: WARD
+        parentId:
+          type: string
+          format: uuid
+          nullable: true
+        path:
+          type: string
+          example: /CORP/ZONE-1/WARD-A
+        active:
+          type: boolean
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrgNode'
+
+    Department:
+      type: object
+      required:
+        - id
+        - tenantId
+        - code
+        - name
+        - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        code:
+          type: string
+          example: SWM
+        name:
+          type: string
+          example: Solid Waste Management
+        active:
+          type: boolean
+
+    Category:
+      type: object
+      required:
+        - id
+        - tenantId
+        - code
+        - nameEn
+        - nameMr
+        - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        code:
+          type: string
+          example: SANITATION
+        nameEn:
+          type: string
+          example: Sanitation and Waste
+        nameMr:
+          type: string
+          example: स्वच्छता आणि कचरा
+        active:
+          type: boolean
+
+    Subtype:
+      type: object
+      required:
+        - id
+        - tenantId
+        - categoryId
+        - departmentId
+        - code
+        - nameEn
+        - nameMr
+        - priority
+        - active
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        categoryId:
+          type: string
+          format: uuid
+        departmentId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: GARBAGE_DUMP
+        nameEn:
+          type: string
+          example: Garbage Dump / Overflowing Bin
+        nameMr:
+          type: string
+          example: कचऱ्याचे ढीग / कचराकुंडी ओसंडून वाहणे
+        priority:
+          $ref: '#/components/schemas/PriorityLevel'
+        active:
+          type: boolean
+
+    ComplaintSummary:
+      type: object
+      required:
+        - id
+        - tenantId
+        - number
+        - citizenReference
+        - subtypeCode
+        - subtypeNameEn
+        - subtypeNameMr
+        - categoryCode
+        - departmentCode
+        - wardNodeId
+        - wardName
+        - currentStatus
+        - priority
+        - slaState
+        - originalCreatedAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        number:
+          type: string
+          example: CMP-2026-0001
+        citizenReference:
+          type: string
+          example: CIT-9820-101
+        citizenPhoneMasked:
+          type: string
+          example: +91 ****** 1234
+        subtypeCode:
+          type: string
+        subtypeNameEn:
+          type: string
+        subtypeNameMr:
+          type: string
+        categoryCode:
+          type: string
+        departmentCode:
+          type: string
+        wardNodeId:
+          type: string
+          format: uuid
+        wardName:
+          type: string
+        addressText:
+          type: string
+        landmark:
+          type: string
+          nullable: true
+        latitude:
+          type: number
+          format: double
+        longitude:
+          type: number
+          format: double
+        currentStatus:
+          $ref: '#/components/schemas/ComplaintStatus'
+        currentOwnerId:
+          type: string
+          format: uuid
+          nullable: true
+        currentOwnerName:
+          type: string
+          nullable: true
+        priority:
+          $ref: '#/components/schemas/PriorityLevel'
+        slaState:
+          $ref: '#/components/schemas/SlaState'
+        slaDueAt:
+          type: string
+          format: date-time
+          nullable: true
+        slaRemainingSeconds:
+          type: integer
+          nullable: true
+        totalAgeSeconds:
+          type: integer
+        timeSpentCurrentWardSeconds:
+          type: integer
+        forwardCount:
+          type: integer
+        originalCreatedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ComplaintDetail:
+      allOf:
+        - $ref: '#/components/schemas/ComplaintSummary'
+        - type: object
+          properties:
+            description:
+              type: string
+            source:
+              type: string
+              example: WHATSAPP_BOT
+            citizenPhoneRevealed:
+              type: string
+              nullable: true
+              description: Unmasked phone number only returned when caller role has permission; access is logged.
+            accuracy:
+              type: number
+              nullable: true
+            attachments:
+              type: array
+              items:
+                $ref: '#/components/schemas/ComplaintAttachment'
+            slaDetails:
+              type: object
+              properties:
+                policyAcknowledgeHours:
+                  type: integer
+                policyResolveHours:
+                  type: integer
+                stage:
+                  type: string
+                startedAt:
+                  type: string
+                  format: date-time
+                breachedAt:
+                  type: string
+                  format: date-time
+                  nullable: true
+                pausedTotalSeconds:
+                  type: integer
+            forwards:
+              type: array
+              items:
+                $ref: '#/components/schemas/ComplaintForward'
+            holds:
+              type: array
+              items:
+                $ref: '#/components/schemas/ComplaintHold'
+
+    ComplaintAttachment:
+      type: object
+      required:
+        - id
+        - kind
+        - signedUrl
+        - sha256
+        - capturedAtDevice
+        - receivedAtServer
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          $ref: '#/components/schemas/AttachmentKind'
+        signedUrl:
+          type: string
+          format: uri
+        sha256:
+          type: string
+        perceptualHash:
+          type: string
+          nullable: true
+        latitude:
+          type: number
+          nullable: true
+        longitude:
+          type: number
+          nullable: true
+        accuracy:
+          type: number
+          nullable: true
+        mockLocationFlag:
+          type: boolean
+          default: false
+        deviceId:
+          type: string
+          nullable: true
+        capturedAtDevice:
+          type: string
+          format: date-time
+        receivedAtServer:
+          type: string
+          format: date-time
+
+    ComplaintEvent:
+      type: object
+      required:
+        - id
+        - complaintId
+        - action
+        - actorName
+        - role
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        complaintId:
+          type: string
+          format: uuid
+        actorId:
+          type: string
+          format: uuid
+          nullable: true
+        actorName:
+          type: string
+        role:
+          $ref: '#/components/schemas/UserRole'
+        action:
+          type: string
+          example: STATUS_TRANSITION
+        fromStatus:
+          $ref: '#/components/schemas/ComplaintStatus'
+          nullable: true
+        toStatus:
+          $ref: '#/components/schemas/ComplaintStatus'
+          nullable: true
+        reason:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          nullable: true
+        whatsappDeliveryStatus:
+          type: string
+          nullable: true
+          enum: [SENT, DELIVERED, READ, FAILED]
+        createdAt:
+          type: string
+          format: date-time
+
+    ComplaintForward:
+      type: object
+      required:
+        - id
+        - fromWardId
+        - fromWardName
+        - toWardId
+        - toWardName
+        - forwardedByName
+        - reason
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fromWardId:
+          type: string
+          format: uuid
+        fromWardName:
+          type: string
+        toWardId:
+          type: string
+          format: uuid
+        toWardName:
+          type: string
+        forwardedByName:
+          type: string
+        reason:
+          type: string
+        status:
+          type: string
+          enum: [PENDING, ACCEPTED, REJECTED]
+        outcomeNotes:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    ComplaintHold:
+      type: object
+      required:
+        - id
+        - holdByName
+        - reason
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        holdByName:
+          type: string
+        reason:
+          type: string
+        expectedResumeDate:
+          type: string
+          format: date-time
+          nullable: true
+        resumedByName:
+          type: string
+          nullable: true
+        resumedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    IntegrityFlag:
+      type: object
+      required:
+        - id
+        - tenantId
+        - type
+        - severity
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        type:
+          type: string
+          example: IMPOSSIBLE_TRAVEL
+        severity:
+          type: string
+          enum: [LOW, MEDIUM, HIGH, CRITICAL]
+        subjectUserId:
+          type: string
+          format: uuid
+          nullable: true
+        subjectUserName:
+          type: string
+          nullable: true
+        complaintId:
+          type: string
+          format: uuid
+          nullable: true
+        complaintNumber:
+          type: string
+          nullable: true
+        evidenceRefs:
+          type: object
+        status:
+          type: string
+          enum: [OPEN, CONFIRMED, DISMISSED, AUDIT_REQUESTED]
+        reviewerName:
+          type: string
+          nullable: true
+        resolutionNote:
+          type: string
+          nullable: true
+        resolvedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    AuditItem:
+      type: object
+      required:
+        - id
+        - complaintId
+        - complaintNumber
+        - status
+        - dueDate
+      properties:
+        id:
+          type: string
+          format: uuid
+        complaintId:
+          type: string
+          format: uuid
+        complaintNumber:
+          type: string
+        auditorId:
+          type: string
+          format: uuid
+          nullable: true
+        auditorName:
+          type: string
+          nullable: true
+        sampleReason:
+          type: string
+        status:
+          type: string
+          enum: [ASSIGNED, COMPLETED, OVERDUE]
+        result:
+          type: string
+          nullable: true
+          enum: [PASS, FAIL]
+        findingNotes:
+          type: string
+          nullable: true
+        auditPhotoSignedUrl:
+          type: string
+          nullable: true
+        dueDate:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    Device:
+      type: object
+      required:
+        - id
+        - userId
+        - userName
+        - fingerprint
+        - model
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        userName:
+          type: string
+        fingerprint:
+          type: string
+        model:
+          type: string
+        osVersion:
+          type: string
+          nullable: true
+        appVersion:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/DeviceStatus'
+        integrityVerdict:
+          type: string
+          nullable: true
+        lastSeenAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    ConfigSetting:
+      type: object
+      required:
+        - key
+        - value
+        - description
+      properties:
+        key:
+          type: string
+        value:
+          type: string
+        description:
+          type: string
+        changedByName:
+          type: string
+          nullable: true
+        approvedByName:
+          type: string
+          nullable: true
+        updatedAt:
+          type: string
+          format: date-time
+
+    ConfigChangeRequest:
+      type: object
+      required:
+        - id
+        - key
+        - proposedValue
+        - requestedByName
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        proposedValue:
+          type: string
+        requestedByName:
+          type: string
+        approvedByName:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [PENDING, APPROVED, REJECTED]
+        rejectionReason:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+paths:
+  # ==========================================
+  # AUTH & IDENTITY
+  # ==========================================
+  /auth/otp/request:
+    post:
+      summary: Request an OTP for phone login
+      description: Initiates phone-based login by issuing a secure one-time passcode. Rate limited.
+      security: []
+      x-roles: [PUBLIC]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone:
+                  type: string
+                  example: "+919820123456"
+      responses:
+        '200':
+          description: OTP dispatched successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
+                  expiresInSeconds:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/400Error'
+        '429':
+          $ref: '#/components/responses/429Error'
+
+  /auth/otp/verify:
+    post:
+      summary: Verify OTP and exchange for access and refresh tokens
+      description: Verifies OTP code. If device fingerprint is provided (mobile app), enforces device approval check.
+      security: []
+      x-roles: [PUBLIC]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code, clientType]
+              properties:
+                phone:
+                  type: string
+                  example: "+919820123456"
+                code:
+                  type: string
+                  example: "123456"
+                clientType:
+                  type: string
+                  enum: [PORTAL, MOBILE_APP]
+                deviceFingerprint:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Verification successful, tokens returned
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken, tokenType, user]
+                properties:
+                  accessToken:
+                    type: string
+                  refreshToken:
+                    type: string
+                  tokenType:
+                    type: string
+                    example: Bearer
+                  expiresIn:
+                    type: integer
+                    example: 900
+                  user:
+                    $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '403':
+          description: Device not approved or account revoked
+          $ref: '#/components/responses/403Error'
+
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token and get a new access token
+      security: []
+      x-roles: [PUBLIC]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '200':
+          description: New token pair issued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accessToken, refreshToken, expiresIn]
+                properties:
+                  accessToken:
+                    type: string
+                  refreshToken:
+                    type: string
+                  expiresIn:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  /auth/logout:
+    post:
+      summary: Revoke current session
+      security:
+        - BearerAuth: []
+      x-roles: [ALL_AUTHENTICATED]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        '200':
+          description: Session terminated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /me:
+    get:
+      summary: Get current authenticated user profile and assignments
+      security:
+        - BearerAuth: []
+      x-roles: [ALL_AUTHENTICATED]
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  /me/preferences:
+    patch:
+      summary: Update current user preferences
+      security:
+        - BearerAuth: []
+      x-roles: [ALL_AUTHENTICATED]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                language:
+                  type: string
+                  enum: [en, mr]
+      responses:
+        '200':
+          description: Preferences updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  language:
+                    type: string
+                    enum: [en, mr]
+
+  /devices/register:
+    post:
+      summary: Register mobile device fingerprint and integrity token
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint, model]
+              properties:
+                fingerprint:
+                  type: string
+                model:
+                  type: string
+                osVersion:
+                  type: string
+                appVersion:
+                  type: string
+                integrityToken:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Device registration recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deviceId, status]
+                properties:
+                  deviceId:
+                    type: string
+                    format: uuid
+                  status:
+                    $ref: '#/components/schemas/DeviceStatus'
+                  message:
+                    type: string
+
+  # ==========================================
+  # COMPLAINTS (READ)
+  # ==========================================
+  /complaints:
+    get:
+      summary: Query complaints within caller's scoped boundary
+      description: >
+        Returns complaints visible to caller's org subtree and department assignments.
+        All visibility filtering is enforced through the central scope layer.
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: wardNodeId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: categoryId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: subtypeId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ComplaintStatus'
+        - name: slaState
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/SlaState'
+        - name: priority
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PriorityLevel'
+        - name: assigneeId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: startDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: endDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: Paginated complaint summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, limit, totalPages]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ComplaintSummary'
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  limit:
+                    type: integer
+                  totalPages:
+                    type: integer
+        '400':
+          $ref: '#/components/responses/400Error'
+        '403':
+          $ref: '#/components/responses/403Error'
+
+  /complaints/{id}:
+    get:
+      summary: Retrieve detailed complaint record by ID
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      responses:
+        '200':
+          description: Complaint detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplaintDetail'
+        '404':
+          $ref: '#/components/responses/404Error'
+        '403':
+          $ref: '#/components/responses/403Error'
+
+  /complaints/{id}/timeline:
+    get:
+      summary: Get unified immutable timeline of events for a complaint
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      responses:
+        '200':
+          description: Event timeline
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ComplaintEvent'
+        '403':
+          $ref: '#/components/responses/403Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  /complaints/{id}/evidence:
+    get:
+      summary: Get signed URLs and verification metadata for complaint evidence photos
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      responses:
+        '200':
+          description: List of attachments with short-lived signed URLs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ComplaintAttachment'
+        '403':
+          $ref: '#/components/responses/403Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  # ==========================================
+  # COMPLAINTS (ACTIONS / MUTATIONS)
+  # ==========================================
+  /complaints/{id}/seen:
+    post:
+      summary: Mark complaint as SEEN by an officer
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, DEPARTMENT_HEAD]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Marked seen
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/assign:
+    post:
+      summary: Assign complaint to a field officer
+      description: Ward officer assigns complaint. Assignee must be a field officer of the same ward.
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assigneeId]
+              properties:
+                assigneeId:
+                  type: string
+                  format: uuid
+                notes:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Assigned successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+                  assignedToId:
+                    type: string
+                    format: uuid
+
+  /complaints/{id}/accept:
+    post:
+      summary: Field officer self-accepts an open ward complaint (if enabled)
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Complaint accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/checkin:
+    post:
+      summary: On-site check-in by assigned field officer
+      description: Validates GPS proximity to complaint coordinates within geofence setting.
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [latitude, longitude, accuracy]
+              properties:
+                latitude:
+                  type: number
+                  format: double
+                longitude:
+                  type: number
+                  format: double
+                accuracy:
+                  type: number
+                mockLocationFlag:
+                  type: boolean
+                  default: false
+                deviceIntegrityToken:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Check-in verified, complaint moved to IN_PROGRESS
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+                  distanceMeters:
+                    type: number
+
+  /complaints/{id}/resolve:
+    post:
+      summary: Submit complaint resolution with mandatory before/after evidence
+      description: Requires check-in, verified before & after evidence, minimum on-site duration.
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [beforeAttachmentId, afterAttachmentId]
+              properties:
+                beforeAttachmentId:
+                  type: string
+                  format: uuid
+                afterAttachmentId:
+                  type: string
+                  format: uuid
+                resolutionNote:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Resolved pending approval
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/cannot-resolve:
+    post:
+      summary: Field officer marks complaint as cannot resolve
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                attachmentId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                note:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Returned to ward queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/review:
+    post:
+      summary: Ward officer reviews resolution (APPROVE or REJECT)
+      description: Enforces separation of duties; the resolver cannot approve their own work.
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [APPROVE, REJECT]
+                rejectionReason:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Review outcome recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+        '403':
+          description: Resolver cannot approve their own work
+          $ref: '#/components/responses/403Error'
+
+  /complaints/{id}/forward:
+    post:
+      summary: Forward complaint to another ward
+      description: Preserves total complaint age from original creation. Enforces forward limit.
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetWardNodeId, reason]
+              properties:
+                targetWardNodeId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Complaint forwarded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  forwardCount:
+                    type: integer
+                  targetWardNodeId:
+                    type: string
+                    format: uuid
+
+  /complaints/{id}/forward/respond:
+    post:
+      summary: Receiving ward responds to forwarded complaint (accept or reject back)
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [ACCEPT, REJECT_TO_ZONE]
+                reason:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Forward response processed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /complaints/{id}/hold:
+    post:
+      summary: Put complaint on hold
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                expectedResumeDate:
+                  type: string
+                  format: date-time
+                  nullable: true
+      responses:
+        '200':
+          description: Complaint placed on hold
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/resume:
+    post:
+      summary: Resume a complaint from hold
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Complaint resumed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/close:
+    post:
+      summary: Propose or execute complaint closure (Fake, Duplicate, Not in jurisdiction)
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [closureType, reason]
+              properties:
+                closureType:
+                  type: string
+                  enum: [CLOSED_FAKE, CLOSED_DUPLICATE, CLOSED_NOT_IN_JURISDICTION]
+                reason:
+                  type: string
+                duplicateOfComplaintId:
+                  type: string
+                  format: uuid
+                  nullable: true
+      responses:
+        '200':
+          description: Closed or pending approval per configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+                  pendingApproval:
+                    type: boolean
+
+  /complaints/{id}/close/approve:
+    post:
+      summary: Second approver confirms closure
+      security:
+        - BearerAuth: []
+      x-roles: [ZONE_OFFICER, COMMISSIONER, WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [APPROVE, REJECT]
+                note:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Closure decision recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/reopen:
+    post:
+      summary: Reopen a resolved or closed complaint
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Complaint reopened
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /complaints/{id}/escalate:
+    post:
+      summary: Manually escalate complaint to higher role
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetRole, reason]
+              properties:
+                targetRole:
+                  $ref: '#/components/schemas/UserRole'
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Complaint escalated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  escalatedToRole:
+                    $ref: '#/components/schemas/UserRole'
+
+  # ==========================================
+  # EVIDENCE UPLOAD
+  # ==========================================
+  /complaints/{id}/evidence:
+    post:
+      summary: Upload evidence attachment with physical metadata
+      description: Multipart upload containing image, GPS, mock flag, client SHA-256, device integrity token.
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, kind, latitude, longitude, accuracy, capturedAtDevice, clientSha256]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                kind:
+                  $ref: '#/components/schemas/AttachmentKind'
+                latitude:
+                  type: number
+                  format: double
+                longitude:
+                  type: number
+                  format: double
+                accuracy:
+                  type: number
+                mockLocationFlag:
+                  type: boolean
+                  default: false
+                deviceIntegrityToken:
+                  type: string
+                capturedAtDevice:
+                  type: string
+                  format: date-time
+                clientSha256:
+                  type: string
+      responses:
+        '201':
+          description: Evidence recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplaintAttachment'
+        '400':
+          description: Validation error or duplicate file
+          $ref: '#/components/responses/400Error'
+
+  # ==========================================
+  # ANALYTICS
+  # ==========================================
+  /analytics/overview:
+    get:
+      summary: KPI summary and category breakdown
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Overall KPIs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kpis:
+                    type: object
+                    properties:
+                      openCount:
+                        type: integer
+                      pastSlaCount:
+                        type: integer
+                      escalatedCount:
+                        type: integer
+                      resolvedTodayCount:
+                        type: integer
+                      reopenRate:
+                        type: number
+                      citizenConfirmedRate:
+                        type: number
+                  ageingBuckets:
+                    type: object
+                    properties:
+                      bucket_0_1_days:
+                        type: integer
+                      bucket_1_3_days:
+                        type: integer
+                      bucket_3_7_days:
+                        type: integer
+                      bucket_7_15_days:
+                        type: integer
+                      bucket_15_plus_days:
+                        type: integer
+                  categoryBreakdown:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        categoryCode:
+                          type: string
+                        count:
+                          type: integer
+
+  /analytics/ageing:
+    get:
+      summary: Ageing bucket drill-down
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Ageing statistics
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    bucket:
+                      type: string
+                    count:
+                      type: integer
+                    wardNodeId:
+                      type: string
+                      format: uuid
+                    wardName:
+                      type: string
+
+  /analytics/ward-league:
+    get:
+      summary: Ward league table rankings
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Ward performance metrics
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    wardNodeId:
+                      type: string
+                      format: uuid
+                    wardName:
+                      type: string
+                    openComplaints:
+                      type: integer
+                    avgResolutionTimeHours:
+                      type: number
+                    slaComplianceRate:
+                      type: number
+                    reopenRate:
+                      type: number
+
+  /analytics/officers:
+    get:
+      summary: Officer scorecards and workloads
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Officers metrics
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    userId:
+                      type: string
+                      format: uuid
+                    userName:
+                      type: string
+                    role:
+                      $ref: '#/components/schemas/UserRole'
+                    activeWorkload:
+                      type: integer
+                    resolvedTotal:
+                      type: integer
+                    avgResolutionTimeHours:
+                      type: number
+                    flagsCount:
+                      type: integer
+
+  /analytics/hotspots:
+    get:
+      summary: Geographic clusters of repeated civic issues
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Hotspot coordinates and densities
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    latitude:
+                      type: number
+                      format: double
+                    longitude:
+                      type: number
+                      format: double
+                    count:
+                      type: integer
+                    categoryCode:
+                      type: string
+
+  /analytics/sla:
+    get:
+      summary: SLA compliance breakdown
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Near-breach, breached and escalated distributions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  nearBreachCount:
+                    type: integer
+                  breachedCount:
+                    type: integer
+                  escalatedCount:
+                    type: integer
+
+  # ==========================================
+  # INTEGRITY & AUDITS
+  # ==========================================
+  /flags:
+    get:
+      summary: List integrity flags
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [OPEN, CONFIRMED, DISMISSED, AUDIT_REQUESTED]
+      responses:
+        '200':
+          description: Integrity flags list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IntegrityFlag'
+
+  /flags/{id}:
+    get:
+      summary: Get details of an integrity flag with supporting evidence
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Flag details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntegrityFlag'
+
+  /flags/{id}/resolve:
+    post:
+      summary: Resolve an integrity flag (dismiss, confirm, request audit)
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, WARD_OFFICER, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, note]
+              properties:
+                status:
+                  type: string
+                  enum: [CONFIRMED, DISMISSED, AUDIT_REQUESTED]
+                note:
+                  type: string
+      responses:
+        '200':
+          description: Flag resolved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /audits:
+    get:
+      summary: List physical re-verification audits
+      security:
+        - BearerAuth: []
+      x-roles: [AUDITOR, COMMISSIONER, ZONE_OFFICER, WARD_OFFICER, SUPER_ADMIN]
+      responses:
+        '200':
+          description: Audit items
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditItem'
+
+  /audits/{id}/result:
+    post:
+      summary: Record result of physical verification audit
+      security:
+        - BearerAuth: []
+      x-roles: [AUDITOR]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [result, notes]
+              properties:
+                result:
+                  type: string
+                  enum: [PASS, FAIL]
+                notes:
+                  type: string
+                auditPhotoKey:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Audit result saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  # ==========================================
+  # ADMIN CONFIGURATION
+  # ==========================================
+  /admin/org-nodes:
+    get:
+      summary: List all org tree nodes
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER]
+      responses:
+        '200':
+          description: Hierarchy of org nodes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/OrgNode'
+    post:
+      summary: Create an org tree node
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, type]
+              properties:
+                code:
+                  type: string
+                name:
+                  type: string
+                type:
+                  type: string
+                parentId:
+                  type: string
+                  format: uuid
+                  nullable: true
+      responses:
+        '201':
+          description: Node created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrgNode'
+
+  /admin/users:
+    get:
+      summary: List users
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, WARD_OFFICER]
+      responses:
+        '200':
+          description: Users list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+    post:
+      summary: Create/invite user
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, name]
+              properties:
+                phone:
+                  type: string
+                name:
+                  type: string
+                email:
+                  type: string
+                  nullable: true
+                language:
+                  type: string
+                  enum: [en, mr]
+                  default: en
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+
+  /admin/assignments:
+    get:
+      summary: List user role assignments
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER]
+      responses:
+        '200':
+          description: Assignments list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UserAssignment'
+    post:
+      summary: Assign role and org node to a user
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, role, orgNodeId]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+                role:
+                  $ref: '#/components/schemas/UserRole'
+                orgNodeId:
+                  type: string
+                  format: uuid
+                departmentId:
+                  type: string
+                  format: uuid
+                  nullable: true
+      responses:
+        '201':
+          description: Assignment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserAssignment'
+
+  /admin/categories:
+    get:
+      summary: List categories
+      security:
+        - BearerAuth: []
+      x-roles: [ALL_AUTHENTICATED]
+      responses:
+        '200':
+          description: Category catalogue
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+    post:
+      summary: Create category
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, nameEn, nameMr]
+              properties:
+                code:
+                  type: string
+                nameEn:
+                  type: string
+                nameMr:
+                  type: string
+      responses:
+        '201':
+          description: Category created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+
+  /admin/subtypes:
+    get:
+      summary: List subtypes
+      security:
+        - BearerAuth: []
+      x-roles: [ALL_AUTHENTICATED]
+      responses:
+        '200':
+          description: Subtype catalogue
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Subtype'
+    post:
+      summary: Create subtype
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [categoryId, departmentId, code, nameEn, nameMr, priority]
+              properties:
+                categoryId:
+                  type: string
+                  format: uuid
+                departmentId:
+                  type: string
+                  format: uuid
+                code:
+                  type: string
+                nameEn:
+                  type: string
+                nameMr:
+                  type: string
+                priority:
+                  $ref: '#/components/schemas/PriorityLevel'
+      responses:
+        '201':
+          description: Subtype created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subtype'
+
+  /admin/sla-policies:
+    get:
+      summary: List SLA policies
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER]
+      responses:
+        '200':
+          description: SLA policies list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    subtypeId:
+                      type: string
+                      format: uuid
+                    priority:
+                      $ref: '#/components/schemas/PriorityLevel'
+                    acknowledgeTimeHours:
+                      type: integer
+                    resolveTimeHours:
+                      type: integer
+    post:
+      summary: Create or update SLA policy
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subtypeId, priority, acknowledgeTimeHours, resolveTimeHours]
+              properties:
+                subtypeId:
+                  type: string
+                  format: uuid
+                priority:
+                  $ref: '#/components/schemas/PriorityLevel'
+                acknowledgeTimeHours:
+                  type: integer
+                resolveTimeHours:
+                  type: integer
+      responses:
+        '201':
+          description: SLA policy created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+
+  /admin/escalation-rules:
+    get:
+      summary: List escalation rules
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER]
+      responses:
+        '200':
+          description: Escalation ladder
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    stage:
+                      type: string
+                    hoursPastDue:
+                      type: integer
+                    notifyRole:
+                      $ref: '#/components/schemas/UserRole'
+    post:
+      summary: Add escalation rule
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stage, hoursPastDue, notifyRole]
+              properties:
+                stage:
+                  type: string
+                hoursPastDue:
+                  type: integer
+                notifyRole:
+                  $ref: '#/components/schemas/UserRole'
+      responses:
+        '201':
+          description: Escalation rule created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+
+  /admin/templates:
+    get:
+      summary: List notification message templates
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER]
+      responses:
+        '200':
+          description: Templates list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    key:
+                      type: string
+                    language:
+                      type: string
+                    channel:
+                      type: string
+                    content:
+                      type: string
+    post:
+      summary: Create or update notification template
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, language, channel, content]
+              properties:
+                key:
+                  type: string
+                language:
+                  type: string
+                  enum: [en, mr]
+                channel:
+                  type: string
+                  enum: [PUSH, IN_APP, WHATSAPP]
+                content:
+                  type: string
+      responses:
+        '201':
+          description: Template saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+
+  /admin/settings:
+    get:
+      summary: List all system configuration settings (all TBD values stored here)
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER]
+      responses:
+        '200':
+          description: Configuration settings map
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConfigSetting'
+
+  /admin/settings/change-requests:
+    post:
+      summary: Propose configuration change (requires second approver)
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, proposedValue]
+              properties:
+                key:
+                  type: string
+                proposedValue:
+                  type: string
+      responses:
+        '201':
+          description: Change request created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConfigChangeRequest'
+
+  /admin/settings/change-requests/{id}/approve:
+    post:
+      summary: Second approver confirms config change request
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision:
+                  type: string
+                  enum: [APPROVE, REJECT]
+                rejectionReason:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Change approved and setting updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /admin/devices:
+    get:
+      summary: List devices
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, WARD_OFFICER]
+      responses:
+        '200':
+          description: Devices list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Device'
+
+  /admin/devices/{id}/approve:
+    post:
+      summary: Approve a registered mobile device
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, WARD_OFFICER]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Device approved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/DeviceStatus'
+
+  /admin/devices/{id}/revoke:
+    post:
+      summary: Revoke device access
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, WARD_OFFICER]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Device revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  status:
+                    $ref: '#/components/schemas/DeviceStatus'
+
+  # ==========================================
+  # REPORTS
+  # ==========================================
+  /reports:
+    post:
+      summary: Request asynchronous report generation
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, format]
+              properties:
+                type:
+                  type: string
+                  enum: [SLA_SUMMARY, WARD_PERFORMANCE, AUDIT_LOG]
+                scopeType:
+                  type: string
+                  enum: [ALL, ZONE, WARD, DEPARTMENT]
+                  default: ALL
+                scopeId:
+                  type: string
+                  format: uuid
+                  nullable: true
+                dateRangeStart:
+                  type: string
+                  format: date
+                  nullable: true
+                dateRangeEnd:
+                  type: string
+                  format: date
+                  nullable: true
+                language:
+                  type: string
+                  enum: [en, mr]
+                  default: en
+                format:
+                  type: string
+                  enum: [PDF, EXCEL]
+      responses:
+        '202':
+          description: Report generation initiated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reportId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+
+  /reports/{id}:
+    get:
+      summary: Check status of report generation
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Report status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  reportId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+                  downloadReady:
+                    type: boolean
+
+  /reports/{id}/download:
+    get:
+      summary: Download generated report file
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Report file stream
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+
+  # ==========================================
+  # AUDIT LOG & LIVE EVENTS
+  # ==========================================
+  /audit-log:
+    get:
+      summary: Retrieve immutable system audit log entries
+      security:
+        - BearerAuth: []
+      x-roles: [AUDITOR, SUPER_ADMIN, COMMISSIONER]
+      parameters:
+        - name: actorId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: entityType
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: entityId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: startDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: endDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+      responses:
+        '200':
+          description: Audit log records
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        actorId:
+                          type: string
+                          format: uuid
+                          nullable: true
+                        actorRole:
+                          type: string
+                        action:
+                          type: string
+                        entityType:
+                          type: string
+                        entityId:
+                          type: string
+                        createdAt:
+                          type: string
+                          format: date-time
+                  total:
+                    type: integer
+
+  /events/stream:
+    get:
+      summary: Live Server-Sent Events (SSE) scoped to caller's boundary
+      security:
+        - BearerAuth: []
+      x-roles: [ALL_AUTHENTICATED]
+      responses:
+        '200':
+          description: SSE stream of real-time events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  # ==========================================
+  # BOT INTEGRATION (SERVICE-TO-SERVICE)
+  # ==========================================
+  /integrations/bot/complaints:
+    post:
+      summary: WhatsApp bot creates a new citizen complaint
+      description: Signed service-to-service call from existing WhatsApp bot.
+      security:
+        - BotHmacAuth: []
+      x-roles: [BOT_INTEGRATION]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [citizenPhone, categoryCode, subtypeCode, description, addressText, latitude, longitude, wardNodeId]
+              properties:
+                citizenPhone:
+                  type: string
+                  example: "+919820111222"
+                citizenReference:
+                  type: string
+                categoryCode:
+                  type: string
+                subtypeCode:
+                  type: string
+                description:
+                  type: string
+                addressText:
+                  type: string
+                landmark:
+                  type: string
+                  nullable: true
+                latitude:
+                  type: number
+                  format: double
+                longitude:
+                  type: number
+                  format: double
+                accuracy:
+                  type: number
+                  nullable: true
+                wardNodeId:
+                  type: string
+                  format: uuid
+                citizenPhotoUrl:
+                  type: string
+                  format: uri
+                  nullable: true
+      responses:
+        '201':
+          description: Complaint created and assigned to ward queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  number:
+                    type: string
+                  status:
+                    $ref: '#/components/schemas/ComplaintStatus'
+
+  /integrations/bot/message-status:
+    post:
+      summary: WhatsApp message delivery status callback
+      security:
+        - BotHmacAuth: []
+      x-roles: [BOT_INTEGRATION]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [whatsappMessageId, status]
+              properties:
+                whatsappMessageId:
+                  type: string
+                status:
+                  type: string
+                  enum: [SENT, DELIVERED, READ, FAILED]
+                timestamp:
+                  type: string
+                  format: date-time
+      responses:
+        '200':
+          description: Status acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+
+  /integrations/bot/citizen-confirmation:
+    post:
+      summary: Citizen feedback after resolution (Fixed or Not Fixed)
+      security:
+        - BotHmacAuth: []
+      x-roles: [BOT_INTEGRATION]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [complaintId, fixed]
+              properties:
+                complaintId:
+                  type: string
+                  format: uuid
+                fixed:
+                  type: boolean
+                comment:
+                  type: string
+                  nullable: true
+      responses:
+        '200':
+          description: Feedback recorded (reopens complaint and flags officer if not fixed)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  reopened:
+                    type: boolean
+
+components:
+  responses:
+    400Error:
+      description: Invalid request parameters or body validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    401Error:
+      description: Authentication required or invalid/expired token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    403Error:
+      description: Forbidden - Insufficient role or outside organizational scope
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    404Error:
+      description: Resource not found or not in caller's visibility scope
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    429Error:
+      description: Too many requests - Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

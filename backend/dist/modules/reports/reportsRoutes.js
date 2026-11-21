@@ -1,0 +1,13 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const reportsController_js_1 = require("./reportsController.js");
+const validationMiddleware_js_1 = require("../../middleware/validationMiddleware.js");
+const authMiddleware_js_1 = require("../../middleware/authMiddleware.js");
+const idempotencyMiddleware_js_1 = require("../../middleware/idempotencyMiddleware.js");
+const client_1 = require("@prisma/client");
+const router = (0, express_1.Router)();
+router.post('/reports', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), (0, validationMiddleware_js_1.validateRequest)({ body: reportsController_js_1.createReportSchema }), idempotencyMiddleware_js_1.idempotencyMiddleware, reportsController_js_1.createReport);
+router.get('/reports/:id', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), reportsController_js_1.getReportStatus);
+router.get('/reports/:id/download', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.DEPARTMENT_HEAD, client_1.Role.WARD_OFFICER, client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN), reportsController_js_1.downloadReport);
+exports.default = router;

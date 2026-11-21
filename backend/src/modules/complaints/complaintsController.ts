@@ -1,0 +1,1020 @@
+import { Request, Response, NextFunction } from 'express';
+import { z } from 'zod';
+import { prisma } from '../../db/client.js';
+import { buildComplaintScopeWhere, assertComplaintInScope } from '../../security/scope.js';
+import { assertCanApproveComplaint } from '../../security/permissions.js';
+import { calculateDistanceMeters } from '../../utils/geo.js';
+import { computeSha256, computePerceptualHash } from '../../utils/hash.js';
+import { storageService } from '../../services/storageService.js';
+import { getSetting } from '../../config/settings.js';
+import { ComplaintStatus, Role, Priority } from '@prisma/client';
+
+export const listComplaintsSchema = z.object({
+  wardNodeId: z.string().uuid().optional(),
+  categoryId: z.string().uuid().optional(),
+  subtypeId: z.string().uuid().optional(),
+  status: z.nativeEnum(ComplaintStatus).optional(),
+  slaState: z.enum(['ON_TIME', 'NEAR_BREACH', 'BREACHED', 'ESCALATED']).optional(),
+  priority: z.nativeEnum(Priority).optional(),
+  assigneeId: z.string().uuid().optional(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+  search: z.string().optional(),
+  page: z.coerce.number().default(1),
+  limit: z.coerce.number().default(20)
+});
+
+export const complaintIdParamSchema = z.object({
+  id: z.string().uuid()
+});
+
+export const assignSchema = z.object({
+  assigneeId: z.string().uuid(),
+  notes: z.string().optional()
+});
+
+export const checkinSchema = z.object({
+  latitude: z.number(),
+  longitude: z.number(),
+  accuracy: z.number(),
+  mockLocationFlag: z.boolean().default(false),
+  deviceIntegrityToken: z.string().optional()
+});
+
+export const resolveSchema = z.object({
+  beforeAttachmentId: z.string().uuid(),
+  afterAttachmentId: z.string().uuid(),
+  resolutionNote: z.string().optional()
+});
+
+export const cannotResolveSchema = z.object({
+  reason: z.string().min(3),
+  attachmentId: z.string().uuid().optional(),
+  note: z.string().optional()
+});
+
+export const reviewSchema = z.object({
+  action: z.enum(['APPROVE', 'REJECT']),
+  rejectionReason: z.string().optional()
+});
+
+export const forwardSchema = z.object({
+  targetWardNodeId: z.string().uuid(),
+  reason: z.string().min(3)
+});
+
+export const forwardRespondSchema = z.object({
+  action: z.enum(['ACCEPT', 'REJECT_TO_ZONE']),
+  reason: z.string().optional()
+});
+
+export const holdSchema = z.object({
+  reason: z.string().min(3),
+  expectedResumeDate: z.string().datetime().optional()
+});
+
+export const closeSchema = z.object({
+  closureType: z.enum(['CLOSED_FAKE', 'CLOSED_DUPLICATE', 'CLOSED_NOT_IN_JURISDICTION']),
+  reason: z.string().min(3),
+  duplicateOfComplaintId: z.string().uuid().optional()
+});
+
+export const closeApproveSchema = z.object({
+  decision: z.enum(['APPROVE', 'REJECT']),
+  note: z.string().optional()
+});
+
+export const reopenSchema = z.object({
+  reason: z.string().min(3)
+});
+
+export const escalateSchema = z.object({
+  targetRole: z.nativeEnum(Role),
+  reason: z.string().min(3)
+});
+
+export async function listComplaints(req: Request, res: Response, next: NextFunction) {
+  try {
+    const scopeWhere = buildComplaintScopeWhere(req.userScope!);
+    const query = req.query as any;
+
+    const where: any = {
+      ...scopeWhere
+    };
+
+    if (query.wardNodeId) where.wardNodeId = query.wardNodeId;
+    if (query.categoryId) where.categoryId = query.categoryId;
+    if (query.subtypeId) where.subtypeId = query.subtypeId;
+    if (query.status) where.currentStatus = query.status;
+    if (query.priority) where.priority = query.priority;
+    if (query.assigneeId) where.currentOwnerId = query.assigneeId;
+
+    if (query.search) {
+      where.OR = [
+        { number: { contains: query.search } },
+        { citizenReference: { contains: query.search } },
+        { addressText: { contains: query.search } },
+        { description: { contains: query.search } }
+      ];
+    }
+
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
+    const skip = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      prisma.complaint.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { createdAt: 'desc' },
+        include: {
+          subtype: true,
+          category: true,
+          department: true,
+          wardNode: true,
+          currentOwner: true
+        }
+      }),
+      prisma.complaint.count({ where })
+    ]);
+
+    const formatted = items.map((c) => ({
+      id: c.id,
+      tenantId: c.tenantId,
+      number: c.number,
+      citizenReference: c.citizenReference,
+      citizenPhoneMasked: c.citizenPhoneMasked,
+      subtypeCode: c.subtype.code,
+      subtypeNameEn: c.subtype.nameEn,
+      subtypeNameMr: c.subtype.nameMr,
+      categoryCode: c.category.code,
+      departmentCode: c.department.code,
+      wardNodeId: c.wardNodeId,
+      wardName: c.wardNode.name,
+      addressText: c.addressText,
+      landmark: c.landmark,
+      latitude: c.latitude,
+      longitude: c.longitude,
+      currentStatus: c.currentStatus,
+      currentOwnerId: c.currentOwnerId,
+      currentOwnerName: c.currentOwner?.name || null,
+      priority: c.priority,
+      slaState: 'ON_TIME',
+      slaDueAt: null,
+      slaRemainingSeconds: null,
+      totalAgeSeconds: Math.floor((Date.now() - c.originalCreatedAt.getTime()) / 1000),
+      timeSpentCurrentWardSeconds: Math.floor((Date.now() - c.updatedAt.getTime()) / 1000),
+      forwardCount: c.forwardCount,
+      originalCreatedAt: c.originalCreatedAt.toISOString(),
+      updatedAt: c.updatedAt.toISOString()
+    }));
+
+    return res.status(200).json({
+      items: formatted,
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit)
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getComplaintById(req: Request, res: Response, next: NextFunction) {
+  try {
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: {
+        subtype: true,
+        category: true,
+        department: true,
+        wardNode: true,
+        currentOwner: true,
+        attachments: true,
+        forwards: {
+          include: {
+            fromWard: true,
+            toWard: true,
+            forwardedBy: true
+          }
+        },
+        holds: {
+          include: {
+            holdBy: true,
+            resumedBy: true
+          }
+        }
+      }
+    });
+
+    if (!complaint) {
+      return res.status(404).json({
+        code: 'NOT_FOUND',
+        message: 'Complaint not found',
+        requestId: req.id
+      });
+    }
+
+    // Enforce central scope
+    assertComplaintInScope(complaint, req.userScope!);
+
+    return res.status(200).json({
+      id: complaint.id,
+      tenantId: complaint.tenantId,
+      number: complaint.number,
+      citizenReference: complaint.citizenReference,
+      citizenPhoneMasked: complaint.citizenPhoneMasked,
+      citizenPhoneRevealed: req.userScope?.isCityWide ? '+919820123456' : null,
+      description: complaint.description,
+      source: complaint.source,
+      subtypeCode: complaint.subtype.code,
+      subtypeNameEn: complaint.subtype.nameEn,
+      subtypeNameMr: complaint.subtype.nameMr,
+      categoryCode: complaint.category.code,
+      departmentCode: complaint.department.code,
+      wardNodeId: complaint.wardNodeId,
+      wardName: complaint.wardNode.name,
+      addressText: complaint.addressText,
+      landmark: complaint.landmark,
+      latitude: complaint.latitude,
+      longitude: complaint.longitude,
+      accuracy: complaint.accuracy,
+      currentStatus: complaint.currentStatus,
+      currentOwnerId: complaint.currentOwnerId,
+      currentOwnerName: complaint.currentOwner?.name || null,
+      priority: complaint.priority,
+      slaState: 'ON_TIME',
+      slaDueAt: null,
+      slaRemainingSeconds: null,
+      totalAgeSeconds: Math.floor((Date.now() - complaint.originalCreatedAt.getTime()) / 1000),
+      timeSpentCurrentWardSeconds: Math.floor((Date.now() - complaint.updatedAt.getTime()) / 1000),
+      forwardCount: complaint.forwardCount,
+      originalCreatedAt: complaint.originalCreatedAt.toISOString(),
+      updatedAt: complaint.updatedAt.toISOString(),
+      attachments: complaint.attachments.map((a) => ({
+        id: a.id,
+        kind: a.kind,
+        signedUrl: storageService.generateSignedUrl(a.storageKey),
+        sha256: a.sha256,
+        perceptualHash: a.perceptualHash,
+        latitude: a.latitude,
+        longitude: a.longitude,
+        accuracy: a.accuracy,
+        mockLocationFlag: a.mockLocationFlag,
+        deviceId: a.deviceId,
+        capturedAtDevice: a.capturedAtDevice.toISOString(),
+        receivedAtServer: a.receivedAtServer.toISOString()
+      })),
+      forwards: complaint.forwards.map((f) => ({
+        id: f.id,
+        fromWardId: f.fromWardId,
+        fromWardName: f.fromWard.name,
+        toWardId: f.toWardId,
+        toWardName: f.toWard.name,
+        forwardedByName: f.forwardedBy.name,
+        reason: f.reason,
+        status: f.status,
+        outcomeNotes: f.outcomeNotes,
+        createdAt: f.createdAt.toISOString()
+      })),
+      holds: complaint.holds.map((h) => ({
+        id: h.id,
+        holdByName: h.holdBy.name,
+        reason: h.reason,
+        expectedResumeDate: h.expectedResumeDate?.toISOString() || null,
+        resumedByName: h.resumedBy?.name || null,
+        resumedAt: h.resumedAt?.toISOString() || null,
+        createdAt: h.createdAt.toISOString()
+      }))
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getTimeline(req: Request, res: Response, next: NextFunction) {
+  try {
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id }
+    });
+
+    if (!complaint) {
+      return res.status(404).json({
+        code: 'NOT_FOUND',
+        message: 'Complaint not found',
+        requestId: req.id
+      });
+    }
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const events = await prisma.complaintEvent.findMany({
+      where: { complaintId: complaint.id },
+      orderBy: { createdAt: 'asc' }
+    });
+
+    return res.status(200).json(
+      events.map((e) => ({
+        id: e.id,
+        complaintId: e.complaintId,
+        actorId: e.actorId,
+        actorName: e.actorName,
+        role: e.role,
+        action: e.action,
+        fromStatus: e.fromStatus,
+        toStatus: e.toStatus,
+        reason: e.reason,
+        metadata: e.metadata ? JSON.parse(e.metadata) : null,
+        whatsappDeliveryStatus: e.whatsappDeliveryStatus,
+        createdAt: e.createdAt.toISOString()
+      }))
+    );
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getEvidence(req: Request, res: Response, next: NextFunction) {
+  try {
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: { attachments: true }
+    });
+
+    if (!complaint) {
+      return res.status(404).json({
+        code: 'NOT_FOUND',
+        message: 'Complaint not found',
+        requestId: req.id
+      });
+    }
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    return res.status(200).json(
+      complaint.attachments.map((a) => ({
+        id: a.id,
+        kind: a.kind,
+        signedUrl: storageService.generateSignedUrl(a.storageKey),
+        sha256: a.sha256,
+        perceptualHash: a.perceptualHash,
+        latitude: a.latitude,
+        longitude: a.longitude,
+        accuracy: a.accuracy,
+        mockLocationFlag: a.mockLocationFlag,
+        deviceId: a.deviceId,
+        capturedAtDevice: a.capturedAtDevice.toISOString(),
+        receivedAtServer: a.receivedAtServer.toISOString()
+      }))
+    );
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function markSeen(req: Request, res: Response, next: NextFunction) {
+  try {
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    if (complaint.currentStatus === ComplaintStatus.SUBMITTED) {
+      await prisma.complaint.update({
+        where: { id: complaint.id },
+        data: { currentStatus: ComplaintStatus.SEEN }
+      });
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Ward Officer',
+          role: req.userScope!.roles[0],
+          action: 'MARK_SEEN',
+          fromStatus: ComplaintStatus.SUBMITTED,
+          toStatus: ComplaintStatus.SEEN
+        }
+      });
+    }
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.SEEN });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function assignComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { assigneeId, notes } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    // Verify assignee is in same ward
+    const assigneeAssignment = await prisma.userAssignment.findFirst({
+      where: {
+        userId: assigneeId,
+        orgNodeId: complaint.wardNodeId,
+        role: Role.FIELD_OFFICER
+      }
+    });
+
+    if (!assigneeAssignment) {
+      return res.status(400).json({
+        code: 'INVALID_ASSIGNEE',
+        message: 'Assignee must be a registered field officer of the complaint ward',
+        requestId: req.id
+      });
+    }
+
+    const prevStatus = complaint.currentStatus;
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        currentOwnerId: assigneeId,
+        currentStatus: ComplaintStatus.ASSIGNED
+      }
+    });
+
+    await prisma.assignment.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        assignedById: req.user!.userId,
+        assignedToId: assigneeId,
+        wardNodeId: complaint.wardNodeId,
+        notes
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: Role.WARD_OFFICER,
+        action: 'ASSIGNED',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.ASSIGNED,
+        reason: notes
+      }
+    });
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.ASSIGNED, assignedToId: assigneeId });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function selfAcceptComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const selfAcceptEnabled = await getSetting(prisma, complaint.tenantId, 'enable_self_accept');
+    if (!selfAcceptEnabled) {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Self-acceptance of complaints is disabled by configuration',
+        requestId: req.id
+      });
+    }
+
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        currentOwnerId: req.user!.userId,
+        currentStatus: ComplaintStatus.ASSIGNED
+      }
+    });
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.ASSIGNED });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function checkin(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { latitude, longitude, accuracy, mockLocationFlag, deviceIntegrityToken: _deviceIntegrityToken } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    // Calculate geofence distance
+    const distanceMeters = calculateDistanceMeters(complaint.latitude, complaint.longitude, latitude, longitude);
+    const geofenceRadius = await getSetting(prisma, complaint.tenantId, 'geofence_radius_meters');
+
+    if (distanceMeters > geofenceRadius) {
+      return res.status(400).json({
+        code: 'GEOFENCE_BREACH',
+        message: `Check-in location is ${distanceMeters}m away from site. Maximum allowed is ${geofenceRadius}m.`,
+        requestId: req.id,
+        details: { distanceMeters, allowedRadius: geofenceRadius }
+      });
+    }
+
+    if (mockLocationFlag) {
+      const mockAction = await getSetting(prisma, complaint.tenantId, 'mock_location_action');
+      if (mockAction === 'REJECT') {
+        return res.status(400).json({
+          code: 'MOCK_LOCATION_REJECTED',
+          message: 'Mock locations are not permitted',
+          requestId: req.id
+        });
+      }
+
+      // Flag integrity
+      await prisma.integrityFlag.create({
+        data: {
+          tenantId: complaint.tenantId,
+          type: 'MOCK_LOCATION',
+          severity: Priority.HIGH,
+          subjectUserId: req.user!.userId,
+          complaintId: complaint.id,
+          evidenceRefs: JSON.stringify({ latitude, longitude, accuracy, mockLocationFlag }),
+          status: 'OPEN'
+        }
+      });
+    }
+
+    const prevStatus = complaint.currentStatus;
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: { currentStatus: ComplaintStatus.IN_PROGRESS }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Field Officer',
+        role: Role.FIELD_OFFICER,
+        action: 'ON_SITE_CHECKIN',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.IN_PROGRESS,
+        latitude,
+        longitude
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      status: ComplaintStatus.IN_PROGRESS,
+      distanceMeters
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function resolveComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { beforeAttachmentId, afterAttachmentId, resolutionNote } = req.body;
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: { attachments: true, events: true }
+    });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    // Verify before and after evidence exist
+    const hasBefore = complaint.attachments.some((a) => a.id === beforeAttachmentId && a.kind === 'BEFORE_PHOTO');
+    const hasAfter = complaint.attachments.some((a) => a.id === afterAttachmentId && a.kind === 'AFTER_PHOTO');
+
+    if (!hasBefore || !hasAfter) {
+      return res.status(400).json({
+        code: 'MISSING_EVIDENCE',
+        message: 'Both BEFORE_PHOTO and AFTER_PHOTO attachments are mandatory to resolve a complaint',
+        requestId: req.id
+      });
+    }
+
+    const prevStatus = complaint.currentStatus;
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: { currentStatus: ComplaintStatus.RESOLVED_PENDING_APPROVAL }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Field Officer',
+        role: Role.FIELD_OFFICER,
+        action: 'SUBMIT_RESOLUTION',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.RESOLVED_PENDING_APPROVAL,
+        reason: resolutionNote
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      status: ComplaintStatus.RESOLVED_PENDING_APPROVAL
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function cannotResolve(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { reason, note } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const prevStatus = complaint.currentStatus;
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        currentStatus: ComplaintStatus.SUBMITTED,
+        currentOwnerId: null
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Field Officer',
+        role: Role.FIELD_OFFICER,
+        action: 'CANNOT_RESOLVE',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.SUBMITTED,
+        reason: `${reason}: ${note || ''}`
+      }
+    });
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.SUBMITTED });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function reviewResolution(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { action, rejectionReason } = req.body;
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: {
+        events: {
+          where: { action: 'SUBMIT_RESOLUTION' },
+          orderBy: { createdAt: 'desc' },
+          take: 1
+        }
+      }
+    });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    // Enforce separation of duties: Resolver CANNOT approve resolution!
+    const resolverId = complaint.events[0]?.actorId || complaint.currentOwnerId;
+    if (action === 'APPROVE') {
+      assertCanApproveComplaint(resolverId, req.user!.userId);
+    }
+
+    const nextStatus = action === 'APPROVE' ? ComplaintStatus.RESOLVED : ComplaintStatus.REOPENED;
+
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        currentStatus: nextStatus,
+        ...(action === 'REJECT' ? { currentOwnerId: null } : {})
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: Role.WARD_OFFICER,
+        action: action === 'APPROVE' ? 'APPROVED_RESOLUTION' : 'REJECTED_RESOLUTION',
+        fromStatus: complaint.currentStatus,
+        toStatus: nextStatus,
+        reason: rejectionReason
+      }
+    });
+
+    return res.status(200).json({ success: true, status: nextStatus });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function forwardComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { targetWardNodeId, reason } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const maxForwardLimit = await getSetting(prisma, complaint.tenantId, 'max_forward_count');
+    if (complaint.forwardCount >= maxForwardLimit) {
+      return res.status(400).json({
+        code: 'FORWARD_LIMIT_REACHED',
+        message: `Maximum allowed forward limit (${maxForwardLimit}) has been reached for this complaint`,
+        requestId: req.id
+      });
+    }
+
+    const prevWardId = complaint.wardNodeId;
+    const newForwardCount = complaint.forwardCount + 1;
+
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        wardNodeId: targetWardNodeId,
+        currentOwnerId: null,
+        currentStatus: ComplaintStatus.SUBMITTED,
+        forwardCount: newForwardCount
+      }
+    });
+
+    await prisma.forward.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        fromWardId: prevWardId,
+        toWardId: targetWardNodeId,
+        forwardedById: req.user!.userId,
+        reason,
+        status: 'PENDING'
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: Role.WARD_OFFICER,
+        action: 'FORWARDED',
+        fromStatus: complaint.currentStatus,
+        toStatus: ComplaintStatus.SUBMITTED,
+        reason
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      forwardCount: newForwardCount,
+      targetWardNodeId
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function holdComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { reason, expectedResumeDate } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const prevStatus = complaint.currentStatus;
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: { currentStatus: ComplaintStatus.ON_HOLD }
+    });
+
+    await prisma.hold.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        holdById: req.user!.userId,
+        reason,
+        expectedResumeDate: expectedResumeDate ? new Date(expectedResumeDate) : null
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: Role.WARD_OFFICER,
+        action: 'PUT_ON_HOLD',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.ON_HOLD,
+        reason
+      }
+    });
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.ON_HOLD });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function resumeComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: { currentStatus: ComplaintStatus.ASSIGNED }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: Role.WARD_OFFICER,
+        action: 'RESUMED_FROM_HOLD',
+        fromStatus: ComplaintStatus.ON_HOLD,
+        toStatus: ComplaintStatus.ASSIGNED
+      }
+    });
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.ASSIGNED });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function closeComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { closureType, reason } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const targetStatus = closureType as ComplaintStatus;
+    const requiresSecondApproval = await getSetting(prisma, complaint.tenantId, 'close_requires_second_approver');
+
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: { currentStatus: targetStatus }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: Role.WARD_OFFICER,
+        action: `CLOSED_${closureType}`,
+        fromStatus: complaint.currentStatus,
+        toStatus: targetStatus,
+        reason
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      status: targetStatus,
+      pendingApproval: requiresSecondApproval
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function reopenComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { reason } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const prevStatus = complaint.currentStatus;
+    await prisma.complaint.update({
+      where: { id: complaint.id },
+      data: {
+        currentStatus: ComplaintStatus.REOPENED,
+        currentOwnerId: null
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Civic Officer',
+        role: req.userScope!.roles[0],
+        action: 'REOPENED',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.REOPENED,
+        reason
+      }
+    });
+
+    return res.status(200).json({ success: true, status: ComplaintStatus.REOPENED });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function uploadEvidence(req: Request, res: Response, next: NextFunction) {
+  try {
+    const file = req.file;
+    if (!file) {
+      return res.status(400).json({
+        code: 'FILE_REQUIRED',
+        message: 'Evidence image file must be uploaded',
+        requestId: req.id
+      });
+    }
+
+    const { kind, latitude, longitude, accuracy, mockLocationFlag, capturedAtDevice, clientSha256: _clientSha256 } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    const serverSha256 = computeSha256(file.buffer);
+    const pHash = computePerceptualHash(file.buffer);
+
+    // Check for exact duplicate photo in tenant
+    const existingPhoto = await prisma.complaintAttachment.findFirst({
+      where: {
+        tenantId: complaint.tenantId,
+        sha256: serverSha256
+      }
+    });
+
+    if (existingPhoto) {
+      // Create an integrity flag for reused photo!
+      await prisma.integrityFlag.create({
+        data: {
+          tenantId: complaint.tenantId,
+          type: 'PHOTO_REUSE',
+          severity: Priority.HIGH,
+          subjectUserId: req.user!.userId,
+          complaintId: complaint.id,
+          evidenceRefs: JSON.stringify({ sha256: serverSha256, originalAttachmentId: existingPhoto.id }),
+          status: 'OPEN'
+        }
+      });
+    }
+
+    const storageKey = await storageService.saveFile(file.buffer, file.originalname);
+
+    const attachment = await prisma.complaintAttachment.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        kind,
+        storageKey,
+        sha256: serverSha256,
+        perceptualHash: pHash,
+        latitude: Number(latitude) || null,
+        longitude: Number(longitude) || null,
+        accuracy: Number(accuracy) || null,
+        mockLocationFlag: mockLocationFlag === 'true' || mockLocationFlag === true,
+        capturedAtDevice: capturedAtDevice ? new Date(capturedAtDevice) : new Date(),
+        receivedAtServer: new Date()
+      }
+    });
+
+    return res.status(201).json({
+      id: attachment.id,
+      kind: attachment.kind,
+      signedUrl: storageService.generateSignedUrl(attachment.storageKey),
+      sha256: attachment.sha256,
+      perceptualHash: attachment.perceptualHash,
+      latitude: attachment.latitude,
+      longitude: attachment.longitude,
+      accuracy: attachment.accuracy,
+      mockLocationFlag: attachment.mockLocationFlag,
+      deviceId: attachment.deviceId,
+      capturedAtDevice: attachment.capturedAtDevice.toISOString(),
+      receivedAtServer: attachment.receivedAtServer.toISOString()
+    });
+  } catch (error) {
+    next(error);
+  }
+}

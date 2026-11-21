@@ -1,0 +1,52 @@
+import pino from 'pino';
+
+// Redact phone numbers, coordinates, tokens, signed URLs, passwords, OTPs
+const REDACTION_PATHS = [
+  'req.headers.authorization',
+  'req.headers["x-bot-signature"]',
+  'req.headers["x-integrity-token"]',
+  'req.body.code',
+  'req.body.token',
+  'req.body.password',
+  'req.body.deviceIntegrityToken',
+  'req.body.refreshToken',
+  'req.body.citizenPhone',
+  'req.body.phone',
+  'req.body.latitude',
+  'req.body.longitude',
+  'req.body.coords',
+  'res.body.accessToken',
+  'res.body.refreshToken'
+];
+
+export const logger = pino({
+  level: process.env.NODE_ENV === 'test' ? 'silent' : 'info',
+  redact: {
+    paths: REDACTION_PATHS,
+    censor: '[REDACTED]'
+  },
+  formatters: {
+    level(label) {
+      return { level: label };
+    }
+  },
+  serializers: {
+    req(req) {
+      return {
+        id: req.id,
+        method: req.method,
+        url: req.url?.split('?')[0] // strip query string to avoid leaking signed URL params
+      };
+    }
+  }
+});
+
+/**
+ * Mask phone number: e.g. "+919820123456" -> "+91 ****** 3456"
+ */
+export function maskPhoneNumber(phone: string): string {
+  if (!phone || phone.length < 6) return '******';
+  const last4 = phone.slice(-4);
+  const prefix = phone.startsWith('+') ? phone.slice(0, 3) : '';
+  return `${prefix} ****** ${last4}`.trim();
+}

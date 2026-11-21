@@ -1,0 +1,10 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = require("express");
+const eventsController_js_1 = require("./eventsController.js");
+const authMiddleware_js_1 = require("../../middleware/authMiddleware.js");
+const client_1 = require("@prisma/client");
+const router = (0, express_1.Router)();
+router.get('/audit-log', authMiddleware_js_1.requireAuth, (0, authMiddleware_js_1.requireRoles)(client_1.Role.AUDITOR, client_1.Role.SUPER_ADMIN, client_1.Role.COMMISSIONER), eventsController_js_1.getAuditLog);
+router.get('/events/stream', authMiddleware_js_1.requireAuth, eventsController_js_1.getEventsStream);
+exports.default = router;
