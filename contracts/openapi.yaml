@@ -27,6 +27,38 @@ components:
       name: X-Bot-Signature
       description: HMAC-SHA256 signature calculated with shared bot secret and timestamp for service-to-service bot requests.
 
+  responses:
+    400Error:
+      description: Invalid request parameters or body validation error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    401Error:
+      description: Authentication required or invalid/expired token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    403Error:
+      description: Forbidden - Insufficient role or outside organizational scope
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    404Error:
+      description: Resource not found or not in caller's visibility scope
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    429Error:
+      description: Too many requests - Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -180,10 +212,10 @@ components:
           type: string
         phoneMasked:
           type: string
-          example: +91 ****** 9012
+          example: +91 ****** 0001
         name:
           type: string
-          example: Rajesh Sharma
+          example: Dr. Vikramaditya Rao
         email:
           type: string
           nullable: true
@@ -221,10 +253,10 @@ components:
           type: string
         code:
           type: string
-          example: WARD-A
+          example: WARD-101
         name:
           type: string
-          example: Ward A (Colaba)
+          example: Ward 101 (Neelam Nagar)
         type:
           type: string
           example: WARD
@@ -234,7 +266,7 @@ components:
           nullable: true
         path:
           type: string
-          example: /CORP/ZONE-1/WARD-A
+          example: /CORP/ZONE-1/WARD-101
         active:
           type: boolean
         children:
@@ -350,6 +382,32 @@ components:
         - originalCreatedAt
         - updatedAt
       properties:
+        allowedActions:
+          type: array
+          description: List of lifecycle and triage actions the authenticated caller is authorized to perform on this complaint.
+          items:
+            type: string
+            enum:
+              - SEEN
+              - ASSIGN
+              - ACCEPT
+              - CHECKIN
+              - RESOLVE
+              - CANNOT_RESOLVE
+              - REVIEW
+              - FORWARD
+              - HOLD
+              - RESUME
+              - CLOSE
+              - REOPEN
+              - ESCALATE
+              - REVEAL_PHONE
+          example:
+            - ASSIGN
+            - FORWARD
+            - HOLD
+            - CLOSE
+            - REVEAL_PHONE
         id:
           type: string
           format: uuid
@@ -360,10 +418,10 @@ components:
           example: CMP-2026-0001
         citizenReference:
           type: string
-          example: CIT-9820-101
+          example: CIT-9000-101
         citizenPhoneMasked:
           type: string
-          example: +91 ****** 1234
+          example: +91 ****** 0001
         subtypeCode:
           type: string
         subtypeNameEn:
@@ -831,7 +889,1063 @@ components:
           type: string
           format: date-time
 
+    ClientConfigResponse:
+      type: object
+      properties:
+        geofenceRadiusMeters:
+          type: integer
+          example: 100
+        minTimeOnSiteSeconds:
+          type: integer
+          example: 120
+        maxForwardCount:
+          type: integer
+          example: 3
+        maxHoldDurationDays:
+          type: integer
+          example: 14
+        allowedUploadMimeTypes:
+          type: array
+          items:
+            type: string
+          example: ["image/jpeg", "image/png"]
+        maxUploadSizeBytes:
+          type: integer
+          example: 10485760
+        sessionTimeoutSeconds:
+          type: integer
+          example: 900
+        defaultLanguage:
+          type: string
+          example: "en"
+
+    BrandingResponse:
+      type: object
+      properties:
+        corporationNameEn:
+          type: string
+          example: "Neelanchal Municipal Corporation"
+        corporationNameMr:
+          type: string
+          example: "नीलांचल महानगरपालिका"
+        portalTitleEn:
+          type: string
+          example: "Civic Operations Portal"
+        portalTitleMr:
+          type: string
+          example: "नागरी तक्रार निवारण पोर्टल"
+        logoUrl:
+          type: string
+          example: "/branding/neelanchal-civic-logo.svg"
+        primaryColor:
+          type: string
+          example: "#12355B"
+        themeTokens:
+          type: object
+          properties:
+            bg:
+              type: string
+              example: "#F6F7F9"
+            surface:
+              type: string
+              example: "#FFFFFF"
+            border:
+              type: string
+              example: "#E2E5EA"
+            primary:
+              type: string
+              example: "#12355B"
+            primaryHover:
+              type: string
+              example: "#0D2A4A"
+            primarySubtle:
+              type: string
+              example: "#E8EEF5"
+            success:
+              type: string
+              example: "#1F7A4D"
+            warning:
+              type: string
+              example: "#B7791F"
+            danger:
+              type: string
+              example: "#B42318"
+            info:
+              type: string
+              example: "#1D5FA8"
+        citizenHelpline:
+          type: string
+          example: "+91 90000 00001"
+
+    ReferenceDataResponse:
+      type: object
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/Category'
+        subtypes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Subtype'
+        departments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Department'
+        statuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/ComplaintStatus'
+        priorities:
+          type: array
+          items:
+            $ref: '#/components/schemas/PriorityLevel'
+        holdReasons:
+          type: array
+          items:
+            type: string
+          example:
+            - "AWAITING_MATERIALS"
+            - "MONSOON_DELAY"
+            - "UTILITY_COORDINATION"
+            - "SITE_CLEARANCE_REQUIRED"
+        cannotResolveReasons:
+          type: array
+          items:
+            type: string
+          example:
+            - "OBSTRUCTION_PRIVATE_PROPERTY"
+            - "SITE_INACCESSIBLE"
+            - "UNDER_LITIGATION"
+            - "REQUIRES_MAJOR_BUDGETARY_WORKS"
+        closureReasons:
+          type: array
+          items:
+            type: string
+          example:
+            - "FAKE_COMPLAINT"
+            - "DUPLICATE"
+            - "NOT_IN_JURISDICTION"
+        reopenReasons:
+          type: array
+          items:
+            type: string
+          example:
+            - "CITIZEN_REJECTED"
+            - "INCOMPLETE_RESOLUTION"
+            - "QUALITY_AUDIT_FAILED"
+
+    NotificationItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [NEW_COMPLAINT, ASSIGNMENT, REVIEW_REQUESTED, REJECTED, REOPENED, ESCALATION, SLA_WARNING]
+          example: NEW_COMPLAINT
+        title:
+          type: string
+          example: "New complaint assigned in Ward 101"
+        message:
+          type: string
+          example: "Pothole report on Kadamba Ring Road requires triage."
+        entityId:
+          type: string
+          format: uuid
+          nullable: true
+        isRead:
+          type: boolean
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+        readAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    NotificationsListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationItem'
+        unreadCount:
+          type: integer
+          example: 3
+        total:
+          type: integer
+          example: 12
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 20
+
+    RegisterFcmTokenRequest:
+      type: object
+      required:
+        - fcmToken
+      properties:
+        fcmToken:
+          type: string
+          example: "fcm_token_sample_abc123xyz"
+        deviceId:
+          type: string
+          format: uuid
+          nullable: true
+        platform:
+          type: string
+          enum: [ANDROID, WEB, IOS]
+          example: ANDROID
+
+    WardForwardTarget:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: "WARD-201"
+        name:
+          type: string
+          example: "Ward 201 (Kadamba Circle)"
+        zoneCode:
+          type: string
+          example: "ZONE-CRYSTAL"
+        zoneName:
+          type: string
+          example: "Crystal Zone"
+        active:
+          type: boolean
+          example: true
+
+    FieldOfficerWorkloadItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: "Field Officer Rohan Gaikwad (Ward 101)"
+        phoneMasked:
+          type: string
+          example: "+91 ****** 0201"
+        activeAssignmentsCount:
+          type: integer
+          example: 4
+        completedTodayCount:
+          type: integer
+          example: 2
+        lastSeenAt:
+          type: string
+          format: date-time
+          example: "2026-11-22T08:30:00Z"
+        deviceStatus:
+          $ref: '#/components/schemas/DeviceStatus'
+
+    RevealCitizenPhoneRequest:
+      type: object
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          minLength: 5
+          description: Mandatory justification for revealing resident contact details. Recorded in immutable audit log.
+          example: "Contacting resident to clarify gate access for water pipeline maintenance"
+
+    RevealCitizenPhoneResponse:
+      type: object
+      properties:
+        complaintId:
+          type: string
+          format: uuid
+        citizenPhone:
+          type: string
+          example: "+91 90000 00301"
+        revealedAt:
+          type: string
+          format: date-time
+
+    ResumableUploadInitRequest:
+      type: object
+      required:
+        - kind
+        - filename
+        - totalSizeBytes
+        - clientSha256
+        - latitude
+        - longitude
+        - accuracy
+        - capturedAtDevice
+      properties:
+        kind:
+          $ref: '#/components/schemas/AttachmentKind'
+        filename:
+          type: string
+          example: "evidence_pothole_before.jpg"
+        totalSizeBytes:
+          type: integer
+          example: 2450892
+        clientSha256:
+          type: string
+          example: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        latitude:
+          type: number
+          format: double
+          example: 19.1201
+        longitude:
+          type: number
+          format: double
+          example: 73.0101
+        accuracy:
+          type: number
+          example: 5.5
+        mockLocationFlag:
+          type: boolean
+          default: false
+        deviceIntegrityToken:
+          type: string
+          nullable: true
+        capturedAtDevice:
+          type: string
+          format: date-time
+
+    ResumableUploadInitResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        chunkSizeBytes:
+          type: integer
+          example: 524288
+        expiresAt:
+          type: string
+          format: date-time
+
+    ResumableUploadStatusResponse:
+      type: object
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        bytesReceived:
+          type: integer
+          example: 1048576
+        totalSizeBytes:
+          type: integer
+          example: 2450892
+        isComplete:
+          type: boolean
+          example: false
+        attachment:
+          $ref: '#/components/schemas/ComplaintAttachment'
+
+    SearchResponse:
+      type: object
+      properties:
+        complaints:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              number:
+                type: string
+                example: "CMP-2026-0001"
+              subtypeNameEn:
+                type: string
+                example: "Garbage Dump / Overflowing Bin"
+              status:
+                $ref: '#/components/schemas/ComplaintStatus'
+              addressText:
+                type: string
+                example: "Near Starling Circle, Silver Oak Avenue, Mayur Vihar, Neelanchal"
+        wards:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              code:
+                type: string
+                example: "WARD-101"
+              name:
+                type: string
+                example: "Ward 101 (Neelam Nagar)"
+              zoneName:
+                type: string
+                example: "Amber Zone"
+        officers:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+                example: "Ward Officer Sanjay Hegde (Ward 101)"
+              role:
+                $ref: '#/components/schemas/UserRole'
+              wardName:
+                type: string
+                example: "Ward 101 (Neelam Nagar)"
+              phoneMasked:
+                type: string
+                example: "+91 ****** 0101"
+        navigation:
+          type: array
+          items:
+            type: object
+            properties:
+              title:
+                type: string
+                example: "SLA Monitor"
+              path:
+                type: string
+                example: "/monitoring/sla"
+              category:
+                type: string
+                example: "Monitoring"
+              shortcut:
+                type: string
+                example: "G S"
+
+    SavedView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: "My Ward Urgent Complaints"
+        filterConfig:
+          type: object
+          example: { "status": "IN_PROGRESS", "priority": "CRITICAL" }
+        sortConfig:
+          type: object
+          example: { "column": "slaRemainingSeconds", "order": "asc" }
+        columnConfig:
+          type: array
+          items:
+            type: string
+          example: ["number", "subtypeNameEn", "slaState", "currentOwnerName"]
+        isDefault:
+          type: boolean
+          example: false
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateSavedViewRequest:
+      type: object
+      required:
+        - name
+        - filterConfig
+      properties:
+        name:
+          type: string
+          example: "Breached Potholes View"
+        filterConfig:
+          type: object
+          example: { "subtypeCode": "POTHOLE", "slaState": "BREACHED" }
+        sortConfig:
+          type: object
+          example: { "column": "totalAgeSeconds", "order": "desc" }
+        columnConfig:
+          type: array
+          items:
+            type: string
+          example: ["number", "addressText", "totalAgeSeconds"]
+        isDefault:
+          type: boolean
+          default: false
+
+    UpdateSavedViewRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        filterConfig:
+          type: object
+        sortConfig:
+          type: object
+        columnConfig:
+          type: array
+          items:
+            type: string
+        isDefault:
+          type: boolean
+
 paths:
+
+  # ==========================================
+  # CLIENT CONFIG & UNATHENTICATED BRANDING
+  # ==========================================
+  /config/client:
+    get:
+      summary: Get client runtime configuration and threshold settings
+      description: Returns client-side operational thresholds (geofence radius, hold duration, forward limits, file limits).
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR]
+      responses:
+        '200':
+          description: Client configuration settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientConfigResponse'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  /branding:
+    get:
+      summary: Get unauthenticated municipal corporation branding and visual identity
+      description: Public endpoint delivering logo, dual-language corporation name, and design tokens for login and splash screens.
+      security: []
+      x-roles: [PUBLIC]
+      responses:
+        '200':
+          description: Municipal branding metadata and theme tokens
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BrandingResponse'
+
+  /reference-data:
+    get:
+      summary: Get system reference data and lookup catalogues
+      description: Returns active categories, subtypes, departments, statuses, priority levels, and fixed reason lists.
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR]
+      responses:
+        '200':
+          description: Reference data catalogue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReferenceDataResponse'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  # ==========================================
+  # NOTIFICATIONS & FCM PUSH TOKENS
+  # ==========================================
+  /notifications:
+    get:
+      summary: List notifications for current authenticated user
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR]
+      parameters:
+        - name: unreadOnly
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: Paginated notification list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationsListResponse'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  /notifications/{id}/read:
+    patch:
+      summary: Mark a single notification as read
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Notification marked as read
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  readAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/401Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  /notifications/read-all:
+    post:
+      summary: Mark all unread notifications as read for current user
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER, AUDITOR]
+      responses:
+        '200':
+          description: Notifications marked read
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  markedCount:
+                    type: integer
+                    example: 5
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  /devices/fcm-token:
+    post:
+      summary: Register or update device Firebase Cloud Messaging (FCM) token
+      security:
+        - BearerAuth: []
+      x-roles: [SUPER_ADMIN, COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, FIELD_OFFICER]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterFcmTokenRequest'
+      responses:
+        '200':
+          description: Push token registered
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  registeredAt:
+                    type: string
+                    format: date-time
+        '400':
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  # ==========================================
+  # WARDS LOOKUP FOR FORWARDING & FIELD OFFICERS
+  # ==========================================
+  /wards/forward-targets:
+    get:
+      summary: Lookup wards available for complaint forwarding
+      description: Returns active destination wards excluding the current ward, with zone context and forwarding limits.
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN]
+      parameters:
+        - name: currentWardNodeId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: complaintId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of forward target wards
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WardForwardTarget'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '403':
+          $ref: '#/components/responses/403Error'
+
+  /wards/{wardId}/field-officers:
+    get:
+      summary: Lookup ward field officers with current workload and last seen presence
+      description: Used in Assign dialog and Ward Team view to display active task load and device status.
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN]
+      parameters:
+        - name: wardId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of field officers with workload statistics
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FieldOfficerWorkloadItem'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '403':
+          $ref: '#/components/responses/403Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  # ==========================================
+  # CITIZEN PHONE REVEAL (AUDITED)
+  # ==========================================
+  /complaints/{id}/reveal-citizen-phone:
+    post:
+      summary: Reveal masked citizen phone number with mandatory audit reason
+      description: >
+        Citizen phone numbers are masked by default to protect resident privacy.
+        This endpoint unmasks the contact number only for authorized officers in scope.
+        A justification reason is MANDATORY and is permanently recorded in the immutable audit log.
+      security:
+        - BearerAuth: []
+      x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevealCitizenPhoneRequest'
+      responses:
+        '200':
+          description: Citizen contact unmasked and audit entry created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevealCitizenPhoneResponse'
+        '400':
+          description: Mandatory reason missing or invalid
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '403':
+          description: Caller lacks required role or is outside complaint ward boundary
+          $ref: '#/components/responses/403Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  # ==========================================
+  # RESUMABLE EVIDENCE UPLOAD DESIGN
+  # ==========================================
+  # DESIGN RATIONALE:
+  # Municipal field officers operate outdoors under harsh real-world network conditions:
+  # intermittent 2G/3G connectivity, dropped HTTP connections, and cellular band handovers.
+  # Submitting large multipart photographic evidence (2-5 MB) in a single request frequently
+  # results in connection timeouts, dropped sockets, and lost battery power.
+  #
+  # The 3-stage chunked resumable upload protocol solves this:
+  # 1. /resumable/init: Establishes an upload session with client SHA-256 and physical GPS fix.
+  # 2. PATCH /resumable/{sessionId}: Streams chunks with standard Content-Range headers.
+  # 3. GET /resumable/{sessionId}: Lets the mobile app resume from byte offset without starting over.
+  # ==========================================
+  /complaints/{id}/evidence/resumable/init:
+    post:
+      summary: Initialize a resumable chunked evidence upload session
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResumableUploadInitRequest'
+      responses:
+        '201':
+          description: Resumable upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResumableUploadInitResponse'
+        '400':
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '403':
+          $ref: '#/components/responses/403Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  /complaints/{id}/evidence/resumable/{sessionId}:
+    patch:
+      summary: Upload a binary chunk for an active evidence session
+      description: Sends binary chunk bytes with Content-Range header.
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Content-Range
+          in: header
+          required: true
+          schema:
+            type: string
+            example: "bytes 0-524287/2450892"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Chunk accepted or upload completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResumableUploadStatusResponse'
+        '400':
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+    get:
+      summary: Query resume offset for an interrupted upload session
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Current byte offset and upload status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResumableUploadStatusResponse'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+  # ==========================================
+  # COMMAND PALETTE SEARCH
+  # ==========================================
+  /search:
+    get:
+      summary: Global omni-search for Command Palette (Ctrl+K)
+      description: Returns grouped results across complaints, wards, officers, and navigation shortcuts.
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            example: "Kadamba"
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [ALL, COMPLAINT, WARD, OFFICER, SCREEN]
+            default: ALL
+      responses:
+        '200':
+          description: Grouped command palette search results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  # ==========================================
+  # SAVED VIEWS
+  # ==========================================
+  /saved-views:
+    get:
+      summary: List user's saved table filter views
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      responses:
+        '200':
+          description: List of saved views
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SavedView'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+    post:
+      summary: Create a new custom saved view
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSavedViewRequest'
+      responses:
+        '201':
+          description: Saved view created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedView'
+        '400':
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+
+  /saved-views/{id}:
+    get:
+      summary: Get details of a saved view
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Saved view configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedView'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+    patch:
+      summary: Update a saved view configuration
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSavedViewRequest'
+      responses:
+        '200':
+          description: Saved view updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedView'
+        '400':
+          $ref: '#/components/responses/400Error'
+        '401':
+          $ref: '#/components/responses/401Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
+    delete:
+      summary: Delete a saved view
+      security:
+        - BearerAuth: []
+      x-roles: [COMMISSIONER, ZONE_OFFICER, DEPARTMENT_HEAD, WARD_OFFICER, AUDITOR, SUPER_ADMIN]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Saved view deleted
+        '401':
+          $ref: '#/components/responses/401Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
   # ==========================================
   # AUTH & IDENTITY
   # ==========================================
@@ -851,7 +1965,7 @@ paths:
               properties:
                 phone:
                   type: string
-                  example: "+919820123456"
+                  example: "+91 90000 00001"
       responses:
         '200':
           description: OTP dispatched successfully
@@ -887,7 +2001,7 @@ paths:
               properties:
                 phone:
                   type: string
-                  example: "+919820123456"
+                  example: "+91 90000 00001"
                 code:
                   type: string
                   example: "123456"
@@ -1772,59 +2886,8 @@ paths:
                     $ref: '#/components/schemas/UserRole'
 
   # ==========================================
-  # EVIDENCE UPLOAD
+  # EVIDENCE (OBSOLETE SEPARATE SECTION MERGED)
   # ==========================================
-  /complaints/{id}/evidence:
-    post:
-      summary: Upload evidence attachment with physical metadata
-      description: Multipart upload containing image, GPS, mock flag, client SHA-256, device integrity token.
-      security:
-        - BearerAuth: []
-      x-roles: [FIELD_OFFICER, WARD_OFFICER]
-      parameters:
-        - $ref: '#/components/parameters/ComplaintId'
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required: [file, kind, latitude, longitude, accuracy, capturedAtDevice, clientSha256]
-              properties:
-                file:
-                  type: string
-                  format: binary
-                kind:
-                  $ref: '#/components/schemas/AttachmentKind'
-                latitude:
-                  type: number
-                  format: double
-                longitude:
-                  type: number
-                  format: double
-                accuracy:
-                  type: number
-                mockLocationFlag:
-                  type: boolean
-                  default: false
-                deviceIntegrityToken:
-                  type: string
-                capturedAtDevice:
-                  type: string
-                  format: date-time
-                clientSha256:
-                  type: string
-      responses:
-        '201':
-          description: Evidence recorded
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ComplaintAttachment'
-        '400':
-          description: Validation error or duplicate file
-          $ref: '#/components/responses/400Error'
-
   # ==========================================
   # ANALYTICS
   # ==========================================
@@ -2958,7 +4021,7 @@ paths:
               properties:
                 citizenPhone:
                   type: string
-                  example: "+919820111222"
+                  example: "+91 90000 00301"
                 citizenReference:
                   type: string
                 categoryCode:
@@ -3071,36 +4134,3 @@ paths:
                     type: boolean
                   reopened:
                     type: boolean
-
-components:
-  responses:
-    400Error:
-      description: Invalid request parameters or body validation error
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    401Error:
-      description: Authentication required or invalid/expired token
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    403Error:
-      description: Forbidden - Insufficient role or outside organizational scope
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    404Error:
-      description: Resource not found or not in caller's visibility scope
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    429Error:
-      description: Too many requests - Rate limit exceeded
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
