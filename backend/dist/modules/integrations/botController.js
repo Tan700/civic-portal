@@ -10,6 +10,7 @@ const logger_js_1 = require("../../utils/logger.js");
 const settings_js_1 = require("../../config/settings.js");
 const geo_js_1 = require("../../utils/geo.js");
 const client_1 = require("@prisma/client");
+const env_js_1 = require("../../config/env.js");
 exports.botComplaintSchema = zod_1.z.object({
     citizenPhone: zod_1.z.string().min(10),
     citizenReference: zod_1.z.string().optional(),
@@ -37,7 +38,7 @@ exports.citizenConfirmationSchema = zod_1.z.object({
 async function createBotComplaint(req, res, next) {
     try {
         const data = req.body;
-        const tenantId = req.headers['x-tenant-id'] || 'tenant_default_mumbai';
+        const tenantId = req.headers['x-tenant-id'] || env_js_1.env.DEFAULT_TENANT_ID;
         const [category, subtype, ward] = await Promise.all([
             client_js_1.prisma.category.findFirst({ where: { tenantId, code: data.categoryCode } }),
             client_js_1.prisma.subtype.findFirst({ where: { tenantId, code: data.subtypeCode } }),

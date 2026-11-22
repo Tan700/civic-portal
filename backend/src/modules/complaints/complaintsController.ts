@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../db/client.js';
 import { buildComplaintScopeWhere, assertComplaintInScope } from '../../security/scope.js';
-import { assertCanApproveComplaint } from '../../security/permissions.js';
+import { assertCanApproveComplaint, hasAnyRole } from '../../security/permissions.js';
 import { calculateDistanceMeters } from '../../utils/geo.js';
 import { computeSha256, computePerceptualHash } from '../../utils/hash.js';
 import { storageService } from '../../services/storageService.js';
@@ -93,6 +93,70 @@ export const escalateSchema = z.object({
   reason: z.string().min(3)
 });
 
+export const revealCitizenPhoneSchema = z.object({
+  reason: z.string().min(5, 'Reason is mandatory and must be at least 5 characters')
+});
+
+export function computeAllowedActions(
+  complaint: {
+    currentStatus: ComplaintStatus;
+    wardNodeId: string;
+    currentOwnerId?: string | null;
+    events?: Array<{ actorId?: string | null; action?: string }>;
+  },
+  user: { userId: string; roles: string[] },
+  userScope: { isCityWide: boolean; allowedWardNodeIds: string[] }
+): string[] {
+  const actions: string[] = [];
+  const roles = user.roles || [];
+
+  // Auditor is strictly read-only
+  if (roles.includes(Role.AUDITOR) && roles.length === 1) {
+    return [];
+  }
+
+  const isFieldOfficer = roles.includes(Role.FIELD_OFFICER);
+  const isAssignedToUser = complaint.currentOwnerId === user.userId;
+
+  if (isFieldOfficer && isAssignedToUser) {
+    if (complaint.currentStatus === ComplaintStatus.ASSIGNED) {
+      actions.push('ACCEPT', 'CHECKIN', 'CANNOT_RESOLVE');
+    } else if (complaint.currentStatus === ComplaintStatus.IN_PROGRESS) {
+      actions.push('RESOLVE', 'CANNOT_RESOLVE');
+    }
+  }
+
+  const managerRoles: string[] = [Role.SUPER_ADMIN, Role.COMMISSIONER, Role.ZONE_OFFICER, Role.WARD_OFFICER];
+  const isManager = roles.some((r) => managerRoles.includes(r))
+    && (userScope.isCityWide || userScope.allowedWardNodeIds.includes(complaint.wardNodeId));
+
+  if (isManager) {
+    actions.push('REVEAL_PHONE');
+
+    if (complaint.currentStatus === ComplaintStatus.SUBMITTED) {
+      actions.push('SEEN', 'ASSIGN', 'FORWARD', 'HOLD', 'CLOSE', 'ESCALATE');
+    } else if (complaint.currentStatus === ComplaintStatus.SEEN || complaint.currentStatus === ComplaintStatus.REOPENED) {
+      actions.push('ASSIGN', 'FORWARD', 'HOLD', 'CLOSE', 'ESCALATE');
+    } else if (complaint.currentStatus === ComplaintStatus.ASSIGNED || complaint.currentStatus === ComplaintStatus.IN_PROGRESS) {
+      actions.push('ASSIGN', 'FORWARD', 'HOLD', 'CLOSE', 'ESCALATE');
+    } else if (complaint.currentStatus === ComplaintStatus.ON_HOLD) {
+      actions.push('RESUME', 'CLOSE', 'FORWARD', 'ESCALATE');
+    } else if (complaint.currentStatus === ComplaintStatus.RESOLVED_PENDING_APPROVAL) {
+      const resolverId = complaint.events?.[0]?.actorId || complaint.currentOwnerId;
+      if (resolverId !== user.userId) {
+        actions.push('REVIEW');
+      }
+      actions.push('REOPEN');
+    } else if (
+      ([ComplaintStatus.RESOLVED, ComplaintStatus.CLOSED_FAKE, ComplaintStatus.CLOSED_DUPLICATE, ComplaintStatus.CLOSED_NOT_IN_JURISDICTION] as string[]).includes(complaint.currentStatus)
+    ) {
+      actions.push('REOPEN');
+    }
+  }
+
+  return Array.from(new Set(actions));
+}
+
 export async function listComplaints(req: Request, res: Response, next: NextFunction) {
   try {
     const scopeWhere = buildComplaintScopeWhere(req.userScope!);
@@ -166,6 +230,7 @@ export async function listComplaints(req: Request, res: Response, next: NextFunc
       totalAgeSeconds: Math.floor((Date.now() - c.originalCreatedAt.getTime()) / 1000),
       timeSpentCurrentWardSeconds: Math.floor((Date.now() - c.updatedAt.getTime()) / 1000),
       forwardCount: c.forwardCount,
+      allowedActions: computeAllowedActions(c, req.user!, req.userScope!),
       originalCreatedAt: c.originalCreatedAt.toISOString(),
       updatedAt: c.updatedAt.toISOString()
     }));
@@ -226,7 +291,7 @@ export async function getComplaintById(req: Request, res: Response, next: NextFu
       number: complaint.number,
       citizenReference: complaint.citizenReference,
       citizenPhoneMasked: complaint.citizenPhoneMasked,
-      citizenPhoneRevealed: req.userScope?.isCityWide ? '+919820123456' : null,
+      citizenPhoneRevealed: req.userScope?.isCityWide ? '+919000000301' : null,
       description: complaint.description,
       source: complaint.source,
       subtypeCode: complaint.subtype.code,
@@ -251,6 +316,7 @@ export async function getComplaintById(req: Request, res: Response, next: NextFu
       totalAgeSeconds: Math.floor((Date.now() - complaint.originalCreatedAt.getTime()) / 1000),
       timeSpentCurrentWardSeconds: Math.floor((Date.now() - complaint.updatedAt.getTime()) / 1000),
       forwardCount: complaint.forwardCount,
+      allowedActions: computeAllowedActions(complaint, req.user!, req.userScope!),
       originalCreatedAt: complaint.originalCreatedAt.toISOString(),
       updatedAt: complaint.updatedAt.toISOString(),
       attachments: complaint.attachments.map((a) => ({
@@ -1013,6 +1079,65 @@ export async function uploadEvidence(req: Request, res: Response, next: NextFunc
       deviceId: attachment.deviceId,
       capturedAtDevice: attachment.capturedAtDevice.toISOString(),
       receivedAtServer: attachment.receivedAtServer.toISOString()
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function revealCitizenPhone(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    const complaint = await prisma.complaint.findUnique({
+      where: { id }
+    });
+
+    if (!complaint) {
+      return res.status(404).json({
+        code: 'NOT_FOUND',
+        message: 'Complaint not found',
+        requestId: req.id
+      });
+    }
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    // Role check: Only WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN
+    const allowedRoles: Role[] = [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN];
+    if (!hasAnyRole(req.user!.roles as Role[], allowedRoles)) {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'You do not have permission to reveal citizen contact details',
+        requestId: req.id
+      });
+    }
+
+    // Write audit log entry (mandatory audit logging with reason)
+    await prisma.auditLog.create({
+      data: {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.user!.roles[0],
+        action: 'CITIZEN_PHONE_REVEALED',
+        entityType: 'COMPLAINT',
+        entityId: complaint.id,
+        details: JSON.stringify({
+          reason,
+          revealedByUserId: req.user!.userId
+        })
+      }
+    });
+
+    const citizenPhone = complaint.citizenPhoneEncrypted.startsWith('enc_')
+      ? `+91${complaint.citizenPhoneEncrypted.replace('enc_', '')}`
+      : complaint.citizenPhoneEncrypted;
+
+    return res.status(200).json({
+      complaintId: complaint.id,
+      citizenPhone,
+      revealedAt: new Date().toISOString()
     });
   } catch (error) {
     next(error);

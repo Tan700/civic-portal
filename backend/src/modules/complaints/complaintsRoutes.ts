@@ -18,6 +18,7 @@ import {
   closeComplaint,
   reopenComplaint,
   uploadEvidence,
+  revealCitizenPhone,
   listComplaintsSchema,
   complaintIdParamSchema,
   assignSchema,
@@ -28,7 +29,8 @@ import {
   forwardSchema,
   holdSchema,
   closeSchema,
-  reopenSchema
+  reopenSchema,
+  revealCitizenPhoneSchema
 } from './complaintsController.js';
 import { validateRequest } from '../../middleware/validationMiddleware.js';
 import { requireAuth, requireRoles } from '../../middleware/authMiddleware.js';
@@ -154,6 +156,15 @@ router.post(
   validateRequest({ params: complaintIdParamSchema, body: reopenSchema }),
   idempotencyMiddleware,
   reopenComplaint
+);
+
+router.post(
+  '/complaints/:id/reveal-citizen-phone',
+  requireAuth,
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
+  validateRequest({ params: complaintIdParamSchema, body: revealCitizenPhoneSchema }),
+  idempotencyMiddleware,
+  revealCitizenPhone
 );
 
 // Evidence upload endpoint

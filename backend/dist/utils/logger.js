@@ -46,7 +46,7 @@ exports.logger = (0, pino_1.default)({
     }
 });
 /**
- * Mask phone number: e.g. "+919820123456" -> "+91 ****** 3456"
+ * Mask phone number: e.g. "+919000000001" -> "+91 ****** 0001"
  */
 function maskPhoneNumber(phone) {
     if (!phone || phone.length < 6)

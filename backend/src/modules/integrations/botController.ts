@@ -5,6 +5,7 @@ import { maskPhoneNumber } from '../../utils/logger.js';
 import { getSetting } from '../../config/settings.js';
 import { calculateDistanceMeters } from '../../utils/geo.js';
 import { ComplaintStatus, Priority } from '@prisma/client';
+import { env } from '../../config/env.js';
 
 export const botComplaintSchema = z.object({
   citizenPhone: z.string().min(10),
@@ -36,7 +37,7 @@ export const citizenConfirmationSchema = z.object({
 export async function createBotComplaint(req: Request, res: Response, next: NextFunction) {
   try {
     const data = req.body;
-    const tenantId = (req.headers['x-tenant-id'] as string) || 'tenant_default_mumbai';
+    const tenantId = (req.headers['x-tenant-id'] as string) || env.DEFAULT_TENANT_ID;
 
     const [category, subtype, ward] = await Promise.all([
       prisma.category.findFirst({ where: { tenantId, code: data.categoryCode } }),

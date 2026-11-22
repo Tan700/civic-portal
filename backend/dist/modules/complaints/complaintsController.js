@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.escalateSchema = exports.reopenSchema = exports.closeApproveSchema = exports.closeSchema = exports.holdSchema = exports.forwardRespondSchema = exports.forwardSchema = exports.reviewSchema = exports.cannotResolveSchema = exports.resolveSchema = exports.checkinSchema = exports.assignSchema = exports.complaintIdParamSchema = exports.listComplaintsSchema = void 0;
+exports.revealCitizenPhoneSchema = exports.escalateSchema = exports.reopenSchema = exports.closeApproveSchema = exports.closeSchema = exports.holdSchema = exports.forwardRespondSchema = exports.forwardSchema = exports.reviewSchema = exports.cannotResolveSchema = exports.resolveSchema = exports.checkinSchema = exports.assignSchema = exports.complaintIdParamSchema = exports.listComplaintsSchema = void 0;
+exports.computeAllowedActions = computeAllowedActions;
 exports.listComplaints = listComplaints;
 exports.getComplaintById = getComplaintById;
 exports.getTimeline = getTimeline;
@@ -18,6 +19,7 @@ exports.resumeComplaint = resumeComplaint;
 exports.closeComplaint = closeComplaint;
 exports.reopenComplaint = reopenComplaint;
 exports.uploadEvidence = uploadEvidence;
+exports.revealCitizenPhone = revealCitizenPhone;
 const zod_1 = require("zod");
 const client_js_1 = require("../../db/client.js");
 const scope_js_1 = require("../../security/scope.js");
@@ -97,6 +99,56 @@ exports.escalateSchema = zod_1.z.object({
     targetRole: zod_1.z.nativeEnum(client_1.Role),
     reason: zod_1.z.string().min(3)
 });
+exports.revealCitizenPhoneSchema = zod_1.z.object({
+    reason: zod_1.z.string().min(5, 'Reason is mandatory and must be at least 5 characters')
+});
+function computeAllowedActions(complaint, user, userScope) {
+    const actions = [];
+    const roles = user.roles || [];
+    // Auditor is strictly read-only
+    if (roles.includes(client_1.Role.AUDITOR) && roles.length === 1) {
+        return [];
+    }
+    const isFieldOfficer = roles.includes(client_1.Role.FIELD_OFFICER);
+    const isAssignedToUser = complaint.currentOwnerId === user.userId;
+    if (isFieldOfficer && isAssignedToUser) {
+        if (complaint.currentStatus === client_1.ComplaintStatus.ASSIGNED) {
+            actions.push('ACCEPT', 'CHECKIN', 'CANNOT_RESOLVE');
+        }
+        else if (complaint.currentStatus === client_1.ComplaintStatus.IN_PROGRESS) {
+            actions.push('RESOLVE', 'CANNOT_RESOLVE');
+        }
+    }
+    const managerRoles = [client_1.Role.SUPER_ADMIN, client_1.Role.COMMISSIONER, client_1.Role.ZONE_OFFICER, client_1.Role.WARD_OFFICER];
+    const isManager = roles.some((r) => managerRoles.includes(r))
+        && (userScope.isCityWide || userScope.allowedWardNodeIds.includes(complaint.wardNodeId));
+    if (isManager) {
+        actions.push('REVEAL_PHONE');
+        if (complaint.currentStatus === client_1.ComplaintStatus.SUBMITTED) {
+            actions.push('SEEN', 'ASSIGN', 'FORWARD', 'HOLD', 'CLOSE', 'ESCALATE');
+        }
+        else if (complaint.currentStatus === client_1.ComplaintStatus.SEEN || complaint.currentStatus === client_1.ComplaintStatus.REOPENED) {
+            actions.push('ASSIGN', 'FORWARD', 'HOLD', 'CLOSE', 'ESCALATE');
+        }
+        else if (complaint.currentStatus === client_1.ComplaintStatus.ASSIGNED || complaint.currentStatus === client_1.ComplaintStatus.IN_PROGRESS) {
+            actions.push('ASSIGN', 'FORWARD', 'HOLD', 'CLOSE', 'ESCALATE');
+        }
+        else if (complaint.currentStatus === client_1.ComplaintStatus.ON_HOLD) {
+            actions.push('RESUME', 'CLOSE', 'FORWARD', 'ESCALATE');
+        }
+        else if (complaint.currentStatus === client_1.ComplaintStatus.RESOLVED_PENDING_APPROVAL) {
+            const resolverId = complaint.events?.[0]?.actorId || complaint.currentOwnerId;
+            if (resolverId !== user.userId) {
+                actions.push('REVIEW');
+            }
+            actions.push('REOPEN');
+        }
+        else if ([client_1.ComplaintStatus.RESOLVED, client_1.ComplaintStatus.CLOSED_FAKE, client_1.ComplaintStatus.CLOSED_DUPLICATE, client_1.ComplaintStatus.CLOSED_NOT_IN_JURISDICTION].includes(complaint.currentStatus)) {
+            actions.push('REOPEN');
+        }
+    }
+    return Array.from(new Set(actions));
+}
 async function listComplaints(req, res, next) {
     try {
         const scopeWhere = (0, scope_js_1.buildComplaintScopeWhere)(req.userScope);
@@ -170,6 +222,7 @@ async function listComplaints(req, res, next) {
             totalAgeSeconds: Math.floor((Date.now() - c.originalCreatedAt.getTime()) / 1000),
             timeSpentCurrentWardSeconds: Math.floor((Date.now() - c.updatedAt.getTime()) / 1000),
             forwardCount: c.forwardCount,
+            allowedActions: computeAllowedActions(c, req.user, req.userScope),
             originalCreatedAt: c.originalCreatedAt.toISOString(),
             updatedAt: c.updatedAt.toISOString()
         }));
@@ -226,7 +279,7 @@ async function getComplaintById(req, res, next) {
             number: complaint.number,
             citizenReference: complaint.citizenReference,
             citizenPhoneMasked: complaint.citizenPhoneMasked,
-            citizenPhoneRevealed: req.userScope?.isCityWide ? '+919820123456' : null,
+            citizenPhoneRevealed: req.userScope?.isCityWide ? '+919000000301' : null,
             description: complaint.description,
             source: complaint.source,
             subtypeCode: complaint.subtype.code,
@@ -251,6 +304,7 @@ async function getComplaintById(req, res, next) {
             totalAgeSeconds: Math.floor((Date.now() - complaint.originalCreatedAt.getTime()) / 1000),
             timeSpentCurrentWardSeconds: Math.floor((Date.now() - complaint.updatedAt.getTime()) / 1000),
             forwardCount: complaint.forwardCount,
+            allowedActions: computeAllowedActions(complaint, req.user, req.userScope),
             originalCreatedAt: complaint.originalCreatedAt.toISOString(),
             updatedAt: complaint.updatedAt.toISOString(),
             attachments: complaint.attachments.map((a) => ({
@@ -943,6 +997,58 @@ async function uploadEvidence(req, res, next) {
             deviceId: attachment.deviceId,
             capturedAtDevice: attachment.capturedAtDevice.toISOString(),
             receivedAtServer: attachment.receivedAtServer.toISOString()
+        });
+    }
+    catch (error) {
+        next(error);
+    }
+}
+async function revealCitizenPhone(req, res, next) {
+    try {
+        const { id } = req.params;
+        const { reason } = req.body;
+        const complaint = await client_js_1.prisma.complaint.findUnique({
+            where: { id }
+        });
+        if (!complaint) {
+            return res.status(404).json({
+                code: 'NOT_FOUND',
+                message: 'Complaint not found',
+                requestId: req.id
+            });
+        }
+        (0, scope_js_1.assertComplaintInScope)(complaint, req.userScope);
+        // Role check: Only WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN
+        const allowedRoles = [client_1.Role.WARD_OFFICER, client_1.Role.ZONE_OFFICER, client_1.Role.COMMISSIONER, client_1.Role.SUPER_ADMIN];
+        if (!(0, permissions_js_1.hasAnyRole)(req.user.roles, allowedRoles)) {
+            return res.status(403).json({
+                code: 'FORBIDDEN',
+                message: 'You do not have permission to reveal citizen contact details',
+                requestId: req.id
+            });
+        }
+        // Write audit log entry (mandatory audit logging with reason)
+        await client_js_1.prisma.auditLog.create({
+            data: {
+                tenantId: complaint.tenantId,
+                actorId: req.user.userId,
+                actorRole: req.user.roles[0],
+                action: 'CITIZEN_PHONE_REVEALED',
+                entityType: 'COMPLAINT',
+                entityId: complaint.id,
+                details: JSON.stringify({
+                    reason,
+                    revealedByUserId: req.user.userId
+                })
+            }
+        });
+        const citizenPhone = complaint.citizenPhoneEncrypted.startsWith('enc_')
+            ? `+91${complaint.citizenPhoneEncrypted.replace('enc_', '')}`
+            : complaint.citizenPhoneEncrypted;
+        return res.status(200).json({
+            complaintId: complaint.id,
+            citizenPhone,
+            revealedAt: new Date().toISOString()
         });
     }
     catch (error) {

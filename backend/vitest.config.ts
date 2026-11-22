@@ -12,7 +12,7 @@ export default defineConfig({
       NODE_ENV: 'test',
       JWT_ACCESS_SECRET: 'development_access_secret_do_not_use_in_prod_min_32_chars',
       JWT_REFRESH_SECRET: 'development_refresh_secret_do_not_use_in_prod_min_32_chars',
-      DEFAULT_TENANT_ID: 'tenant_default_mumbai'
+      DEFAULT_TENANT_ID: 'tenant_default_neelanchal'
     }
   }
 });

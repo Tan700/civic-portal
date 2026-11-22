@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { prisma } from '../src/db/client.js';
 import { generateAccessToken } from '../src/security/auth.js';
 import { Role } from '@prisma/client';
+import { env } from '../src/config/env.js';
 
 const app = createApp();
 
@@ -19,15 +20,15 @@ describe('Central Scope Layer & Isolation Tests', () => {
   let commissionerToken: string;
 
   beforeAll(async () => {
-    tenantId = 'tenant_default_mumbai';
+    tenantId = env.DEFAULT_TENANT_ID;
 
-    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-A' } });
-    const wardB = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-B' } });
+    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-101' } });
+    const wardB = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-201' } });
     wardAId = wardA.id;
     wardBId = wardB.id;
 
     // Ward Officer A
-    const userA = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000101' } });
+    const userA = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000101' } });
     wardOfficerAToken = generateAccessToken({
       userId: userA.id,
       tenantId,
@@ -36,7 +37,7 @@ describe('Central Scope Layer & Isolation Tests', () => {
     });
 
     // Ward Officer B
-    const userB = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000102' } });
+    const userB = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000102' } });
     wardOfficerBToken = generateAccessToken({
       userId: userB.id,
       tenantId,
@@ -46,7 +47,7 @@ describe('Central Scope Layer & Isolation Tests', () => {
     expect(wardOfficerBToken).toBeDefined();
 
     // Commissioner
-    const commUser = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000002' } });
+    const commUser = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000002' } });
     commissionerToken = generateAccessToken({
       userId: commUser.id,
       tenantId,
@@ -66,16 +67,16 @@ describe('Central Scope Layer & Isolation Tests', () => {
         tenantId,
         number: 'CMP-TEST-WARDB-01',
         citizenReference: 'CIT-WARDB-01',
-        citizenPhoneMasked: '+91 ****** 9999',
-        citizenPhoneEncrypted: 'enc_9999',
+        citizenPhoneMasked: '+91 ****** 0302',
+        citizenPhoneEncrypted: 'enc_9000000302',
         categoryId: cat.id,
         subtypeId: sub.id,
         departmentId: sub.departmentId,
         wardNodeId: wardBId,
         description: 'Test complaint strictly inside Ward B',
-        addressText: 'Marine Drive, Mumbai',
-        latitude: 18.943,
-        longitude: 72.823,
+        addressText: 'Kadamba Ring Road, Neelanchal',
+        latitude: 19.1225,
+        longitude: 73.0125,
         currentStatus: 'SUBMITTED'
       }
     });
@@ -119,7 +120,7 @@ describe('Central Scope Layer & Isolation Tests', () => {
   it('Cross-Tenant Isolation: User from Tenant B cannot access Tenant A complaints', async () => {
     const crossTenantToken = generateAccessToken({
       userId: 'user_foreign_tenant',
-      tenantId: 'tenant_other_corporation_pune',
+      tenantId: 'tenant_other_indradhanu',
       clientType: 'PORTAL',
       roles: [Role.COMMISSIONER]
     });

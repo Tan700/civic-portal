@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { ComplaintStatus } from '@prisma/client';
 export declare const listComplaintsSchema: z.ZodObject<{
     wardNodeId: z.ZodOptional<z.ZodString>;
     categoryId: z.ZodOptional<z.ZodString>;
@@ -208,6 +209,28 @@ export declare const escalateSchema: z.ZodObject<{
     reason: string;
     targetRole: "SUPER_ADMIN" | "COMMISSIONER" | "ZONE_OFFICER" | "DEPARTMENT_HEAD" | "WARD_OFFICER" | "FIELD_OFFICER" | "AUDITOR";
 }>;
+export declare const revealCitizenPhoneSchema: z.ZodObject<{
+    reason: z.ZodString;
+}, "strip", z.ZodTypeAny, {
+    reason: string;
+}, {
+    reason: string;
+}>;
+export declare function computeAllowedActions(complaint: {
+    currentStatus: ComplaintStatus;
+    wardNodeId: string;
+    currentOwnerId?: string | null;
+    events?: Array<{
+        actorId?: string | null;
+        action?: string;
+    }>;
+}, user: {
+    userId: string;
+    roles: string[];
+}, userScope: {
+    isCityWide: boolean;
+    allowedWardNodeIds: string[];
+}): string[];
 export declare function listComplaints(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;
 export declare function getComplaintById(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;
 export declare function getTimeline(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;
@@ -225,3 +248,4 @@ export declare function resumeComplaint(req: Request, res: Response, next: NextF
 export declare function closeComplaint(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;
 export declare function reopenComplaint(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;
 export declare function uploadEvidence(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;
+export declare function revealCitizenPhone(req: Request, res: Response, next: NextFunction): Promise<Response<any, Record<string, any>> | undefined>;

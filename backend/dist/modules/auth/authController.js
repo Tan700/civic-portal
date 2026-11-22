@@ -14,6 +14,7 @@ const smsService_js_1 = require("../../services/smsService.js");
 const auth_js_1 = require("../../security/auth.js");
 const logger_js_1 = require("../../utils/logger.js");
 const client_1 = require("@prisma/client");
+const env_js_1 = require("../../config/env.js");
 exports.requestOtpSchema = zod_1.z.object({
     phone: zod_1.z.string().min(10).max(15)
 });
@@ -94,7 +95,7 @@ async function verifyOtp(req, res, next) {
             // Create user on first login if not found
             user = await client_js_1.prisma.user.create({
                 data: {
-                    tenantId: 'tenant_default_mumbai',
+                    tenantId: env_js_1.env.DEFAULT_TENANT_ID,
                     phone,
                     name: 'Civic Officer',
                     language: 'en'

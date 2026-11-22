@@ -1,0 +1,11 @@
+You are building the backend in /backend for a municipal complaint platform.
+- Follow /backend/PRD.md. The contract /contracts/openapi.yaml is the source of truth.
+- Read /docs/PRD_1 and /docs/PRD_3 when deciding what the APIs must return.
+- Only edit /backend and /contracts.
+- Every endpoint needs input validation and a permission test.
+- All complaint visibility filtering goes through one central scope layer.
+- Every value marked TBD in the PRD must be a setting in the database, never hard-coded.
+- Never put secrets in code. Never log phone numbers, coordinates, tokens or signed URLs.
+- Add no dependency without telling me why.
+- Before finishing any task, run lint, type-check and tests, and tell me the results.
+- Explain in plain English what you did, as I am new to backend work.

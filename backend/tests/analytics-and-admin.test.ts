@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { prisma } from '../src/db/client.js';
 import { generateAccessToken } from '../src/security/auth.js';
 import { Role } from '@prisma/client';
+import { env } from '../src/config/env.js';
 
 const app = createApp();
 
@@ -13,8 +14,8 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
   let wardNodeId: string;
 
   beforeAll(async () => {
-    tenantId = 'tenant_default_mumbai';
-    const admin = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000001' } });
+    tenantId = env.DEFAULT_TENANT_ID;
+    const admin = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000001' } });
     adminToken = generateAccessToken({
       userId: admin.id,
       tenantId,
@@ -22,7 +23,7 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
       roles: [Role.SUPER_ADMIN]
     });
 
-    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-A' } });
+    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-101' } });
     wardNodeId = wardA.id;
   });
 
@@ -96,13 +97,13 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
     const res = await request(app)
       .post('/api/v1/integrations/bot/complaints')
       .send({
-        citizenPhone: '+919820999888',
+        citizenPhone: '+919000000999',
         categoryCode: 'SANITATION',
         subtypeCode: 'GARBAGE_DUMP',
         description: 'Large waste mound blocking pedestrian walk',
-        addressText: 'Near CST Railway Station, Mumbai',
-        latitude: 18.940,
-        longitude: 72.835,
+        addressText: 'Near Sunrise Arcade, Kadamba Circle, Neelanchal',
+        latitude: 19.120,
+        longitude: 73.010,
         wardNodeId
       });
 

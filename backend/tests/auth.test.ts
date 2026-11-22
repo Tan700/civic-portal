@@ -19,7 +19,7 @@ describe('Auth & Identity Module', () => {
     // Valid phone
     const resGood = await request(app)
       .post('/api/v1/auth/otp/request')
-      .send({ phone: '+919800000101' });
+      .send({ phone: '+919000000101' });
     expect(resGood.status).toBe(200);
     expect(resGood.body.success).toBe(true);
   });
@@ -29,7 +29,7 @@ describe('Auth & Identity Module', () => {
     const resFail = await request(app)
       .post('/api/v1/auth/otp/verify')
       .send({
-        phone: '+919800000101',
+        phone: '+919000000101',
         code: '000000',
         clientType: 'PORTAL'
       });
@@ -39,7 +39,7 @@ describe('Auth & Identity Module', () => {
     const resSuccess = await request(app)
       .post('/api/v1/auth/otp/verify')
       .send({
-        phone: '+919800000101',
+        phone: '+919000000101',
         code: '123456',
         clientType: 'PORTAL'
       });

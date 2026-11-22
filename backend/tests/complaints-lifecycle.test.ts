@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { prisma } from '../src/db/client.js';
 import { generateAccessToken } from '../src/security/auth.js';
 import { Role } from '@prisma/client';
+import { env } from '../src/config/env.js';
 
 const app = createApp();
 
@@ -17,13 +18,13 @@ describe('Complaint Lifecycle & Separation of Duties', () => {
   let fieldOfficerId: string;
 
   beforeAll(async () => {
-    tenantId = 'tenant_default_mumbai';
-    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-A' } });
-    const wardB = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-B' } });
+    tenantId = env.DEFAULT_TENANT_ID;
+    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-101' } });
+    const wardB = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-201' } });
     wardAId = wardA.id;
     wardBId = wardB.id;
 
-    const wardOfficer = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000101' } });
+    const wardOfficer = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000101' } });
     wardOfficerToken = generateAccessToken({
       userId: wardOfficer.id,
       tenantId,
@@ -31,7 +32,7 @@ describe('Complaint Lifecycle & Separation of Duties', () => {
       roles: [Role.WARD_OFFICER]
     });
 
-    const fieldOfficer = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000201' } });
+    const fieldOfficer = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000201' } });
     fieldOfficerId = fieldOfficer.id;
     fieldOfficerToken = generateAccessToken({
       userId: fieldOfficer.id,
@@ -40,7 +41,7 @@ describe('Complaint Lifecycle & Separation of Duties', () => {
       roles: [Role.FIELD_OFFICER]
     });
 
-    // Create fresh test complaint in Ward A
+    // Create fresh test complaint in Ward 101
     const cat = await prisma.category.findFirstOrThrow({ where: { tenantId } });
     const sub = await prisma.subtype.findFirstOrThrow({ where: { tenantId } });
 
@@ -49,16 +50,16 @@ describe('Complaint Lifecycle & Separation of Duties', () => {
         tenantId,
         number: `CMP-LIFECYCLE-${Date.now()}`,
         citizenReference: 'CIT-LC-01',
-        citizenPhoneMasked: '+91 ****** 1111',
-        citizenPhoneEncrypted: 'enc_1111',
+        citizenPhoneMasked: '+91 ****** 0301',
+        citizenPhoneEncrypted: 'enc_9000000301',
         categoryId: cat.id,
         subtypeId: sub.id,
         departmentId: sub.departmentId,
         wardNodeId: wardAId,
         description: 'Lifecycle flow complaint test',
-        addressText: 'Near Gateway of India, Colaba',
-        latitude: 18.922,
-        longitude: 72.8317,
+        addressText: 'Near Starling Circle, Mayur Vihar, Neelanchal',
+        latitude: 19.1201,
+        longitude: 73.0101,
         currentStatus: 'SUBMITTED'
       }
     });
@@ -89,15 +90,27 @@ describe('Complaint Lifecycle & Separation of Duties', () => {
     expect(res.body.assignedToId).toBe(fieldOfficerId);
   });
 
+  it('GET /complaints/:id - Returns allowedActions dynamically in complaint details', async () => {
+    const res = await request(app)
+      .get(`/api/v1/complaints/${complaint.id}`)
+      .set('Authorization', `Bearer ${wardOfficerToken}`)
+      .set('x-assigned-wards', wardAId);
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.allowedActions)).toBe(true);
+    expect(res.body.allowedActions).toContain('ASSIGN');
+    expect(res.body.allowedActions).toContain('FORWARD');
+  });
+
   it('POST /complaints/:id/checkin - Geofence validation rejects out-of-radius check-in', async () => {
-    // Coordinate far away (e.g. 50 km away in Thane)
+    // Coordinate far away (e.g. 50 km away in invented distant coordinates)
     const res = await request(app)
       .post(`/api/v1/complaints/${complaint.id}/checkin`)
       .set('Authorization', `Bearer ${fieldOfficerToken}`)
       .set('x-assigned-wards', wardAId)
       .send({
-        latitude: 19.2183,
-        longitude: 72.9781,
+        latitude: 19.5500,
+        longitude: 73.4500,
         accuracy: 10
       });
 
@@ -106,14 +119,14 @@ describe('Complaint Lifecycle & Separation of Duties', () => {
   });
 
   it('POST /complaints/:id/checkin - Successful check-in inside geofence radius', async () => {
-    // Within 20 meters of complaint (18.922, 72.8317)
+    // Within 20 meters of complaint (19.1201, 73.0101)
     const res = await request(app)
       .post(`/api/v1/complaints/${complaint.id}/checkin`)
       .set('Authorization', `Bearer ${fieldOfficerToken}`)
       .set('x-assigned-wards', wardAId)
       .send({
-        latitude: 18.9221,
-        longitude: 72.8318,
+        latitude: 19.12015,
+        longitude: 73.01015,
         accuracy: 8
       });
 

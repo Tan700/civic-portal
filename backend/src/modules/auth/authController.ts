@@ -5,6 +5,7 @@ import { smsService } from '../../services/smsService.js';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../security/auth.js';
 import { maskPhoneNumber } from '../../utils/logger.js';
 import { Role } from '@prisma/client';
+import { env } from '../../config/env.js';
 
 export const requestOtpSchema = z.object({
   phone: z.string().min(10).max(15)
@@ -98,7 +99,7 @@ export async function verifyOtp(req: Request, res: Response, next: NextFunction)
       // Create user on first login if not found
       user = await prisma.user.create({
         data: {
-          tenantId: 'tenant_default_mumbai',
+          tenantId: env.DEFAULT_TENANT_ID,
           phone,
           name: 'Civic Officer',
           language: 'en'

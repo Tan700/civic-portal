@@ -42,7 +42,7 @@ export const logger = pino({
 });
 
 /**
- * Mask phone number: e.g. "+919820123456" -> "+91 ****** 3456"
+ * Mask phone number: e.g. "+919000000001" -> "+91 ****** 0001"
  */
 export function maskPhoneNumber(phone: string): string {
   if (!phone || phone.length < 6) return '******';

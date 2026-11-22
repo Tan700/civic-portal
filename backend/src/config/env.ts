@@ -14,7 +14,7 @@ const envSchema = z.object({
   BOT_WEBHOOK_SECRET: z.string().default('dev_bot_secret_hmac_key_12345'),
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_DIR: z.string().default('./uploads'),
-  DEFAULT_TENANT_ID: z.string().default('tenant_default_mumbai')
+  DEFAULT_TENANT_ID: z.string().default('tenant_default_neelanchal')
 });
 
 export const env = envSchema.parse(process.env);

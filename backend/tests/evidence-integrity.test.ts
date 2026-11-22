@@ -4,6 +4,7 @@ import { createApp } from '../src/app.js';
 import { prisma } from '../src/db/client.js';
 import { generateAccessToken } from '../src/security/auth.js';
 import { Role } from '@prisma/client';
+import { env } from '../src/config/env.js';
 
 const app = createApp();
 
@@ -15,11 +16,11 @@ describe('Evidence, Integrity & Audits', () => {
   let complaint: any;
 
   beforeAll(async () => {
-    tenantId = 'tenant_default_mumbai';
-    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-A' } });
+    tenantId = env.DEFAULT_TENANT_ID;
+    const wardA = await prisma.orgNode.findFirstOrThrow({ where: { tenantId, code: 'WARD-101' } });
     wardAId = wardA.id;
 
-    const fieldOfficer = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000201' } });
+    const fieldOfficer = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000201' } });
     fieldOfficerToken = generateAccessToken({
       userId: fieldOfficer.id,
       tenantId,
@@ -27,7 +28,7 @@ describe('Evidence, Integrity & Audits', () => {
       roles: [Role.FIELD_OFFICER]
     });
 
-    const auditor = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919800000001' } });
+    const auditor = await prisma.user.findFirstOrThrow({ where: { tenantId, phone: '+919000000001' } });
     auditorToken = generateAccessToken({
       userId: auditor.id,
       tenantId,
@@ -42,17 +43,17 @@ describe('Evidence, Integrity & Audits', () => {
         tenantId,
         number: `CMP-EVID-${Date.now()}`,
         citizenReference: 'CIT-EVID-01',
-        citizenPhoneMasked: '+91 ****** 4321',
-        citizenPhoneEncrypted: 'enc_4321',
+        citizenPhoneMasked: '+91 ****** 0301',
+        citizenPhoneEncrypted: 'enc_9000000301',
         categoryId: cat.id,
         subtypeId: sub.id,
         departmentId: sub.departmentId,
         wardNodeId: wardAId,
         currentOwnerId: fieldOfficer.id,
         description: 'Evidence test complaint',
-        addressText: 'Colaba Causeway',
-        latitude: 18.922,
-        longitude: 72.8317,
+        addressText: 'Silver Oak Avenue, Neelam Nagar, Neelanchal',
+        latitude: 19.1201,
+        longitude: 73.0101,
         currentStatus: 'IN_PROGRESS'
       }
     });
@@ -66,8 +67,8 @@ describe('Evidence, Integrity & Audits', () => {
       .set('Authorization', `Bearer ${fieldOfficerToken}`)
       .set('x-assigned-wards', wardAId)
       .field('kind', 'BEFORE_PHOTO')
-      .field('latitude', 18.922)
-      .field('longitude', 72.8317)
+      .field('latitude', 19.1201)
+      .field('longitude', 73.0101)
       .field('accuracy', 5)
       .field('clientSha256', 'mock_sha256')
       .attach('file', fileBuffer, 'evidence.jpg');
