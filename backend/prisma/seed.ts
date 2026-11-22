@@ -297,6 +297,27 @@ async function main() {
   });
 
   // 7. Users & Assignments (Clearly Fictional Phone Numbers)
+  async function ensureUserAssignment(userId: string, role: Role, orgNodeId: string) {
+    const existing = await prisma.userAssignment.findFirst({
+      where: {
+        tenantId,
+        userId,
+        role,
+        orgNodeId
+      }
+    });
+    if (!existing) {
+      await prisma.userAssignment.create({
+        data: {
+          tenantId,
+          userId,
+          role,
+          orgNodeId
+        }
+      });
+    }
+  }
+
   const superAdmin = await prisma.user.upsert({
     where: { tenantId_phone: { tenantId, phone: '+919000000001' } },
     update: {},
@@ -307,14 +328,7 @@ async function main() {
       language: 'en'
     }
   });
-  await prisma.userAssignment.create({
-    data: {
-      tenantId,
-      userId: superAdmin.id,
-      role: Role.SUPER_ADMIN,
-      orgNodeId: corpNode.id
-    }
-  });
+  await ensureUserAssignment(superAdmin.id, Role.SUPER_ADMIN, corpNode.id);
 
   const commissioner = await prisma.user.upsert({
     where: { tenantId_phone: { tenantId, phone: '+919000000002' } },
@@ -326,14 +340,7 @@ async function main() {
       language: 'en'
     }
   });
-  await prisma.userAssignment.create({
-    data: {
-      tenantId,
-      userId: commissioner.id,
-      role: Role.COMMISSIONER,
-      orgNodeId: corpNode.id
-    }
-  });
+  await ensureUserAssignment(commissioner.id, Role.COMMISSIONER, corpNode.id);
 
   const wardOfficerA = await prisma.user.upsert({
     where: { tenantId_phone: { tenantId, phone: '+919000000101' } },
@@ -345,14 +352,7 @@ async function main() {
       language: 'mr'
     }
   });
-  await prisma.userAssignment.create({
-    data: {
-      tenantId,
-      userId: wardOfficerA.id,
-      role: Role.WARD_OFFICER,
-      orgNodeId: ward101.id
-    }
-  });
+  await ensureUserAssignment(wardOfficerA.id, Role.WARD_OFFICER, ward101.id);
 
   const fieldOfficerA1 = await prisma.user.upsert({
     where: { tenantId_phone: { tenantId, phone: '+919000000201' } },
@@ -364,14 +364,7 @@ async function main() {
       language: 'mr'
     }
   });
-  await prisma.userAssignment.create({
-    data: {
-      tenantId,
-      userId: fieldOfficerA1.id,
-      role: Role.FIELD_OFFICER,
-      orgNodeId: ward101.id
-    }
-  });
+  await ensureUserAssignment(fieldOfficerA1.id, Role.FIELD_OFFICER, ward101.id);
 
   const wardOfficerB = await prisma.user.upsert({
     where: { tenantId_phone: { tenantId, phone: '+919000000102' } },
@@ -383,14 +376,7 @@ async function main() {
       language: 'mr'
     }
   });
-  await prisma.userAssignment.create({
-    data: {
-      tenantId,
-      userId: wardOfficerB.id,
-      role: Role.WARD_OFFICER,
-      orgNodeId: ward201.id
-    }
-  });
+  await ensureUserAssignment(wardOfficerB.id, Role.WARD_OFFICER, ward201.id);
 
   // 8. Device for Field Officer A1
   await prisma.device.upsert({
