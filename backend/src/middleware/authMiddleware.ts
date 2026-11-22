@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, TokenPayload } from '../security/auth.js';
 import { UserScope } from '../security/scope.js';
 import { Role } from '@prisma/client';
+import { prisma } from '../db/client.js';
 
 declare global {
   namespace Express {
@@ -49,7 +50,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
 }
 
 export function requireRoles(...allowedRoles: Role[]) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({
         code: 'UNAUTHORIZED',
@@ -62,6 +63,28 @@ export function requireRoles(...allowedRoles: Role[]) {
     const hasRole = allowedRoles.some((r) => userRoles.includes(r));
 
     if (!hasRole && !userRoles.includes(Role.SUPER_ADMIN)) {
+      if (req.params?.id && req.userScope?.tenantId) {
+        try {
+          await prisma.auditLog.create({
+            data: {
+              tenantId: req.userScope.tenantId,
+              actorId: req.user.userId,
+              actorRole: userRoles[0] || 'UNKNOWN',
+              action: 'REJECTED_TRANSITION',
+              entityType: 'COMPLAINT',
+              entityId: req.params.id,
+              details: JSON.stringify({
+                action: req.path,
+                rejectionCode: 'FORBIDDEN',
+                error: `Insufficient permissions. Allowed roles: ${allowedRoles.join(', ')}`
+              })
+            }
+          });
+        } catch {
+          // Ignore audit write failure in middleware
+        }
+      }
+
       return res.status(403).json({
         code: 'FORBIDDEN',
         message: `Insufficient permissions. Allowed roles: ${allowedRoles.join(', ')}`,

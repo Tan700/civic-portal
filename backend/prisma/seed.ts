@@ -1,6 +1,7 @@
 import { PrismaClient, Role, Priority, ComplaintStatus } from '@prisma/client';
 import { DEFAULT_TBD_SETTINGS } from '../src/config/settings.js';
 import { env } from '../src/config/env.js';
+import { seedStatusTransitionsForTenant } from '../src/services/transitionValidator.js';
 
 const prisma = new PrismaClient();
 
@@ -454,6 +455,9 @@ async function main() {
       priority: Priority.CRITICAL
     }
   });
+
+  // 10. Lifecycle Status Transitions
+  await seedStatusTransitionsForTenant(prisma, tenantId);
 
   console.log('Database successfully seeded with realistic municipal civic data!');
 }

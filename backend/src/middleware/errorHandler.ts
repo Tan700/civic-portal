@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import { logger } from '../utils/logger.js';
+import { TransitionError } from '../services/transitionValidator.js';
 
 export function errorHandler(err: any, req: Request, res: Response, _next: NextFunction) {
   const requestId = req.id || 'unknown';
@@ -11,6 +12,14 @@ export function errorHandler(err: any, req: Request, res: Response, _next: NextF
       message: 'Invalid request input parameters or payload',
       requestId,
       details: err.flatten()
+    });
+  }
+
+  if (err instanceof TransitionError) {
+    return res.status(err.statusCode).json({
+      code: err.code,
+      message: err.message,
+      requestId
     });
   }
 

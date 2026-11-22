@@ -118,6 +118,7 @@ model Tenant {
   auditLogs        AuditLog[]
   idempotencyKeys  IdempotencyKey[]
   reports          Report[]
+  statusTransitions StatusTransition[]
 
   @@map("tenants")
 }
@@ -307,6 +308,7 @@ model Complaint {
   originalCreatedAt     DateTime        @default(now())
   source                String          @default("WHATSAPP_BOT")
   forwardCount          Int             @default(0)
+  statusBeforeHold      ComplaintStatus?
   createdAt             DateTime        @default(now())
   updatedAt             DateTime        @updatedAt
 
@@ -437,6 +439,7 @@ model Hold {
   complaintId        String
   holdById           String
   reason             String
+  previousStatus     ComplaintStatus?
   expectedResumeDate DateTime?
   resumedById        String?
   resumedAt          DateTime?
@@ -740,4 +743,20 @@ model OtpToken {
 
   @@index([phone])
   @@map("otp_tokens")
+}
+
+model StatusTransition {
+  id           String          @id @default(uuid())
+  tenantId     String
+  fromStatus   ComplaintStatus
+  toStatus     ComplaintStatus
+  action       String
+  allowedRoles Role[]
+  extraRules   String?         // JSON string for conditional checks
+  createdAt    DateTime        @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, fromStatus, toStatus, action])
+  @@map("status_transitions")
 }

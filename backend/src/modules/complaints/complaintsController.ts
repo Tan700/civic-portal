@@ -2,12 +2,13 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../db/client.js';
 import { buildComplaintScopeWhere, assertComplaintInScope } from '../../security/scope.js';
-import { assertCanApproveComplaint, hasAnyRole } from '../../security/permissions.js';
+import { hasAnyRole } from '../../security/permissions.js';
 import { calculateDistanceMeters } from '../../utils/geo.js';
 import { computeSha256, computePerceptualHash } from '../../utils/hash.js';
 import { storageService } from '../../services/storageService.js';
 import { getSetting } from '../../config/settings.js';
 import { ComplaintStatus, Role, Priority } from '@prisma/client';
+import { validateStatusTransition, logRejectedTransition } from '../../services/transitionValidator.js';
 
 export const listComplaintsSchema = z.object({
   wardNodeId: z.string().uuid().optional(),
@@ -447,25 +448,58 @@ export async function markSeen(req: Request, res: Response, next: NextFunction) 
 
     assertComplaintInScope(complaint, req.userScope!);
 
-    if (complaint.currentStatus === ComplaintStatus.SUBMITTED) {
-      await prisma.complaint.update({
-        where: { id: complaint.id },
-        data: { currentStatus: ComplaintStatus.SEEN }
-      });
+    // Validate transition: SUBMITTED -> SEEN
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'MARK_SEEN',
+      targetStatus: ComplaintStatus.SEEN,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      }
+    });
 
-      await prisma.complaintEvent.create({
-        data: {
-          tenantId: complaint.tenantId,
-          complaintId: complaint.id,
-          actorId: req.user!.userId,
-          actorName: 'Ward Officer',
-          role: req.userScope!.roles[0],
-          action: 'MARK_SEEN',
-          fromStatus: ComplaintStatus.SUBMITTED,
-          toStatus: ComplaintStatus.SEEN
-        }
+    // Conditional update: ensure status is still the one validated
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: complaint.currentStatus
+      },
+      data: { currentStatus: ComplaintStatus.SEEN }
+    });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: complaint.currentStatus,
+        toStatus: ComplaintStatus.SEEN,
+        action: 'MARK_SEEN',
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
       });
     }
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Ward Officer',
+        role: req.userScope!.roles[0],
+        action: 'MARK_SEEN',
+        fromStatus: complaint.currentStatus,
+        toStatus: ComplaintStatus.SEEN
+      }
+    });
 
     return res.status(200).json({ success: true, status: ComplaintStatus.SEEN });
   } catch (error) {
@@ -480,6 +514,18 @@ export async function assignComplaint(req: Request, res: Response, next: NextFun
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'ASSIGN',
+      targetStatus: ComplaintStatus.ASSIGNED,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      }
+    });
 
     // Verify assignee is in same ward
     const assigneeAssignment = await prisma.userAssignment.findFirst({
@@ -499,13 +545,35 @@ export async function assignComplaint(req: Request, res: Response, next: NextFun
     }
 
     const prevStatus = complaint.currentStatus;
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: {
         currentOwnerId: assigneeId,
         currentStatus: ComplaintStatus.ASSIGNED
       }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.ASSIGNED,
+        action: 'ASSIGN',
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.assignment.create({
       data: {
@@ -545,6 +613,18 @@ export async function selfAcceptComplaint(req: Request, res: Response, next: Nex
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'SELF_ACCEPT',
+      targetStatus: ComplaintStatus.ASSIGNED,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      }
+    });
+
     const selfAcceptEnabled = await getSetting(prisma, complaint.tenantId, 'enable_self_accept');
     if (!selfAcceptEnabled) {
       return res.status(403).json({
@@ -554,11 +634,47 @@ export async function selfAcceptComplaint(req: Request, res: Response, next: Nex
       });
     }
 
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const prevStatus = complaint.currentStatus;
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: {
         currentOwnerId: req.user!.userId,
         currentStatus: ComplaintStatus.ASSIGNED
+      }
+    });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.ASSIGNED,
+        action: 'SELF_ACCEPT',
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Field Officer',
+        role: Role.FIELD_OFFICER,
+        action: 'SELF_ACCEPTED',
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.ASSIGNED
       }
     });
 
@@ -575,6 +691,18 @@ export async function checkin(req: Request, res: Response, next: NextFunction) {
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'CHECKIN',
+      targetStatus: ComplaintStatus.IN_PROGRESS,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      }
+    });
 
     // Calculate geofence distance
     const distanceMeters = calculateDistanceMeters(complaint.latitude, complaint.longitude, latitude, longitude);
@@ -614,10 +742,32 @@ export async function checkin(req: Request, res: Response, next: NextFunction) {
     }
 
     const prevStatus = complaint.currentStatus;
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: { currentStatus: ComplaintStatus.IN_PROGRESS }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.IN_PROGRESS,
+        action: 'CHECKIN',
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
@@ -655,6 +805,18 @@ export async function resolveComplaint(req: Request, res: Response, next: NextFu
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'RESOLVE',
+      targetStatus: ComplaintStatus.RESOLVED_PENDING_APPROVAL,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      }
+    });
+
     // Verify before and after evidence exist
     const hasBefore = complaint.attachments.some((a) => a.id === beforeAttachmentId && a.kind === 'BEFORE_PHOTO');
     const hasAfter = complaint.attachments.some((a) => a.id === afterAttachmentId && a.kind === 'AFTER_PHOTO');
@@ -668,10 +830,32 @@ export async function resolveComplaint(req: Request, res: Response, next: NextFu
     }
 
     const prevStatus = complaint.currentStatus;
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: { currentStatus: ComplaintStatus.RESOLVED_PENDING_APPROVAL }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.RESOLVED_PENDING_APPROVAL,
+        action: 'RESOLVE',
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
@@ -704,14 +888,50 @@ export async function cannotResolve(req: Request, res: Response, next: NextFunct
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'CANNOT_RESOLVE',
+      targetStatus: ComplaintStatus.SUBMITTED,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      },
+      reason
+    });
+
     const prevStatus = complaint.currentStatus;
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: {
         currentStatus: ComplaintStatus.SUBMITTED,
         currentOwnerId: null
       }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.SUBMITTED,
+        action: 'CANNOT_RESOLVE',
+        reason,
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
@@ -750,21 +970,58 @@ export async function reviewResolution(req: Request, res: Response, next: NextFu
 
     assertComplaintInScope(complaint, req.userScope!);
 
-    // Enforce separation of duties: Resolver CANNOT approve resolution!
     const resolverId = complaint.events[0]?.actorId || complaint.currentOwnerId;
-    if (action === 'APPROVE') {
-      assertCanApproveComplaint(resolverId, req.user!.userId);
-    }
-
+    const transitionAction = action === 'APPROVE' ? 'REVIEW_APPROVE' : 'REVIEW_REJECT';
     const nextStatus = action === 'APPROVE' ? ComplaintStatus.RESOLVED : ComplaintStatus.REOPENED;
 
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    // Validate transition (handles role check & separation of duties)
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint: {
+        ...complaint,
+        resolverId
+      },
+      action: transitionAction,
+      targetStatus: nextStatus,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      },
+      reason: rejectionReason,
+      extraContext: { resolverId }
+    });
+
+    const prevStatus = complaint.currentStatus;
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: {
         currentStatus: nextStatus,
         ...(action === 'REJECT' ? { currentOwnerId: null } : {})
       }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: nextStatus,
+        action: transitionAction,
+        reason: rejectionReason,
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
@@ -774,7 +1031,7 @@ export async function reviewResolution(req: Request, res: Response, next: NextFu
         actorName: 'Ward Officer',
         role: Role.WARD_OFFICER,
         action: action === 'APPROVE' ? 'APPROVED_RESOLUTION' : 'REJECTED_RESOLUTION',
-        fromStatus: complaint.currentStatus,
+        fromStatus: prevStatus,
         toStatus: nextStatus,
         reason: rejectionReason
       }
@@ -794,8 +1051,34 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'FORWARD',
+      targetStatus: ComplaintStatus.SUBMITTED,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      },
+      reason
+    });
+
     const maxForwardLimit = await getSetting(prisma, complaint.tenantId, 'max_forward_count');
     if (complaint.forwardCount >= maxForwardLimit) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: complaint.currentStatus,
+        toStatus: ComplaintStatus.SUBMITTED,
+        action: 'FORWARD',
+        reason,
+        code: 'INVALID_TRANSITION',
+        error: `Maximum allowed forward limit (${maxForwardLimit}) has been reached for this complaint`
+      });
+
       return res.status(400).json({
         code: 'FORWARD_LIMIT_REACHED',
         message: `Maximum allowed forward limit (${maxForwardLimit}) has been reached for this complaint`,
@@ -804,10 +1087,14 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
     }
 
     const prevWardId = complaint.wardNodeId;
+    const prevStatus = complaint.currentStatus;
     const newForwardCount = complaint.forwardCount + 1;
 
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: {
         wardNodeId: targetWardNodeId,
         currentOwnerId: null,
@@ -815,6 +1102,26 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
         forwardCount: newForwardCount
       }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.SUBMITTED,
+        action: 'FORWARD',
+        reason,
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.forward.create({
       data: {
@@ -836,7 +1143,7 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
         actorName: 'Ward Officer',
         role: Role.WARD_OFFICER,
         action: 'FORWARDED',
-        fromStatus: complaint.currentStatus,
+        fromStatus: prevStatus,
         toStatus: ComplaintStatus.SUBMITTED,
         reason
       }
@@ -860,11 +1167,50 @@ export async function holdComplaint(req: Request, res: Response, next: NextFunct
 
     assertComplaintInScope(complaint, req.userScope!);
 
-    const prevStatus = complaint.currentStatus;
-    await prisma.complaint.update({
-      where: { id: complaint.id },
-      data: { currentStatus: ComplaintStatus.ON_HOLD }
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'HOLD',
+      targetStatus: ComplaintStatus.ON_HOLD,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      },
+      reason
     });
+
+    const prevStatus = complaint.currentStatus;
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
+      data: {
+        currentStatus: ComplaintStatus.ON_HOLD,
+        statusBeforeHold: prevStatus
+      }
+    });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.ON_HOLD,
+        action: 'HOLD',
+        reason,
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.hold.create({
       data: {
@@ -872,6 +1218,7 @@ export async function holdComplaint(req: Request, res: Response, next: NextFunct
         complaintId: complaint.id,
         holdById: req.user!.userId,
         reason,
+        previousStatus: prevStatus,
         expectedResumeDate: expectedResumeDate ? new Date(expectedResumeDate) : null
       }
     });
@@ -898,15 +1245,73 @@ export async function holdComplaint(req: Request, res: Response, next: NextFunct
 
 export async function resumeComplaint(req: Request, res: Response, next: NextFunction) {
   try {
-    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: {
+        holds: {
+          orderBy: { createdAt: 'desc' },
+          take: 1
+        }
+      }
+    });
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
 
-    await prisma.complaint.update({
-      where: { id: complaint.id },
-      data: { currentStatus: ComplaintStatus.ASSIGNED }
+    // Target status is exactly the status the complaint had before ON_HOLD
+    const exactResumeStatus = complaint.statusBeforeHold || complaint.holds[0]?.previousStatus || ComplaintStatus.ASSIGNED;
+
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'RESUME',
+      targetStatus: exactResumeStatus,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      }
     });
+
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: ComplaintStatus.ON_HOLD
+      },
+      data: {
+        currentStatus: exactResumeStatus,
+        statusBeforeHold: null
+      }
+    });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: complaint.currentStatus,
+        toStatus: exactResumeStatus,
+        action: 'RESUME',
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
+
+    if (complaint.holds[0]) {
+      await prisma.hold.update({
+        where: { id: complaint.holds[0].id },
+        data: {
+          resumedById: req.user!.userId,
+          resumedAt: new Date()
+        }
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
@@ -917,11 +1322,11 @@ export async function resumeComplaint(req: Request, res: Response, next: NextFun
         role: Role.WARD_OFFICER,
         action: 'RESUMED_FROM_HOLD',
         fromStatus: ComplaintStatus.ON_HOLD,
-        toStatus: ComplaintStatus.ASSIGNED
+        toStatus: exactResumeStatus
       }
     });
 
-    return res.status(200).json({ success: true, status: ComplaintStatus.ASSIGNED });
+    return res.status(200).json({ success: true, status: exactResumeStatus });
   } catch (error) {
     next(error);
   }
@@ -936,12 +1341,50 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
     assertComplaintInScope(complaint, req.userScope!);
 
     const targetStatus = closureType as ComplaintStatus;
-    const requiresSecondApproval = await getSetting(prisma, complaint.tenantId, 'close_requires_second_approver');
 
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'CLOSE',
+      targetStatus,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      },
+      reason
+    });
+
+    const requiresSecondApproval = await getSetting(prisma, complaint.tenantId, 'close_requires_second_approver');
+    const prevStatus = complaint.currentStatus;
+
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: { currentStatus: targetStatus }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: targetStatus,
+        action: 'CLOSE',
+        reason,
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
@@ -951,7 +1394,7 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
         actorName: 'Ward Officer',
         role: Role.WARD_OFFICER,
         action: `CLOSED_${closureType}`,
-        fromStatus: complaint.currentStatus,
+        fromStatus: prevStatus,
         toStatus: targetStatus,
         reason
       }
@@ -975,14 +1418,50 @@ export async function reopenComplaint(req: Request, res: Response, next: NextFun
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Validate transition
+    await validateStatusTransition(prisma, {
+      tenantId: complaint.tenantId,
+      complaint,
+      action: 'REOPEN',
+      targetStatus: ComplaintStatus.REOPENED,
+      actor: {
+        userId: req.user!.userId,
+        roles: req.userScope!.roles
+      },
+      reason
+    });
+
     const prevStatus = complaint.currentStatus;
-    await prisma.complaint.update({
-      where: { id: complaint.id },
+    const updateResult = await prisma.complaint.updateMany({
+      where: {
+        id: complaint.id,
+        currentStatus: prevStatus
+      },
       data: {
         currentStatus: ComplaintStatus.REOPENED,
         currentOwnerId: null
       }
     });
+
+    if (updateResult.count === 0) {
+      await logRejectedTransition(prisma, {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0] || 'UNKNOWN',
+        complaintId: complaint.id,
+        fromStatus: prevStatus,
+        toStatus: ComplaintStatus.REOPENED,
+        action: 'REOPEN',
+        reason,
+        code: 'INVALID_TRANSITION',
+        error: 'Concurrent status modification detected'
+      });
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Complaint status was modified by another concurrent request',
+        requestId: req.id
+      });
+    }
 
     await prisma.complaintEvent.create({
       data: {
