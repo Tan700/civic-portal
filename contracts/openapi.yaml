@@ -409,6 +409,9 @@ components:
               - REOPEN
               - ESCALATE
               - REVEAL_PHONE
+              - FORWARD_RESPOND
+              - APPROVE_CLOSURE
+              - REJECT_CLOSURE
           example:
             - ASSIGN
             - FORWARD
@@ -535,6 +538,33 @@ components:
               type: array
               items:
                 $ref: '#/components/schemas/ComplaintHold'
+            isUnderArbitration:
+              type: boolean
+              description: True when complaint has a rejected forward and is awaiting zone arbitration.
+            arbitrationNodeId:
+              type: string
+              format: uuid
+              nullable: true
+              description: The org node id (nearest common ancestor) holding arbitration jurisdiction.
+            hasPendingClosure:
+              type: boolean
+              description: True when a closure proposal is pending second approver confirmation.
+            pendingForwardSummary:
+              type: object
+              nullable: true
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                fromWardId:
+                  type: string
+                  format: uuid
+                toWardId:
+                  type: string
+                  format: uuid
+                status:
+                  type: string
+                  enum: [PENDING, ACCEPTED, REJECTED]
 
     ComplaintAttachment:
       type: object
@@ -2690,6 +2720,13 @@ paths:
                 properties:
                   success:
                     type: boolean
+                  forwardStatus:
+                    type: string
+                    enum: [ACCEPTED, REJECTED]
+                  arbitrationNodeId:
+                    type: string
+                    format: uuid
+                    nullable: true
 
   /complaints/{id}/hold:
     post:
@@ -2873,10 +2910,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [targetRole, reason]
+              required: [reason]
               properties:
+                targetLevel:
+                  type: string
+                  description: Hierarchy level to escalate to (e.g. ZONE, CORPORATION).
+                targetNodeId:
+                  type: string
+                  format: uuid
+                  description: Specific ancestor org node ID to escalate to.
                 targetRole:
                   $ref: '#/components/schemas/UserRole'
+                  description: Backward-compatible target role.
                 reason:
                   type: string
       responses:
@@ -2889,6 +2934,11 @@ paths:
                 properties:
                   success:
                     type: boolean
+                  targetNodeId:
+                    type: string
+                    format: uuid
+                  targetLevel:
+                    type: string
                   escalatedToRole:
                     $ref: '#/components/schemas/UserRole'
 
