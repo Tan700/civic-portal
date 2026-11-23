@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Build outputs
+dist/
+
+# Uploads
+uploads/
+**/uploads/
+
+# Logs
+*.log
+logs/
+*.log.*
+
+# Test cache & temporary directories
+.vite/
+.vitest/

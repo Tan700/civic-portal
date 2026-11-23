@@ -52,6 +52,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    422Error:
+      description: Unprocessable entity - Idempotency key reused with different request payload
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     429Error:
       description: Too many requests - Rate limit exceeded
       content:
@@ -95,6 +101,7 @@ components:
         code:
           type: string
           example: FORBIDDEN
+          description: Standard application error code (e.g. FORBIDDEN, NOT_FOUND, UNAUTHORIZED, VALIDATION_ERROR, INVALID_TRANSITION, FORWARD_LIMIT_REACHED, GEOFENCE_BREACH, IDEMPOTENCY_KEY_REUSED)
         message:
           type: string
           example: You do not have permission to access complaints outside your assigned ward.
@@ -1649,12 +1656,12 @@ paths:
         Citizen phone numbers are masked by default to protect resident privacy.
         This endpoint unmasks the contact number only for authorized officers in scope.
         A justification reason is MANDATORY and is permanently recorded in the immutable audit log.
+        This endpoint is intentionally not idempotent, because every call writes its own audit_log entry.
       security:
         - BearerAuth: []
       x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN]
       parameters:
         - $ref: '#/components/parameters/ComplaintId'
-        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
