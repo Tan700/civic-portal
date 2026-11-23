@@ -262,13 +262,14 @@ async function main() {
 
   // 5. Config Settings (Store all TBD values)
   for (const [key, val] of Object.entries(DEFAULT_TBD_SETTINGS)) {
+    const stringVal = typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val);
     await prisma.configSetting.upsert({
       where: { tenantId_key: { tenantId, key } },
-      update: { value: String(val) },
+      update: { value: stringVal },
       create: {
         tenantId,
         key,
-        value: String(val),
+        value: stringVal,
         description: `System setting for ${key}`
       }
     });

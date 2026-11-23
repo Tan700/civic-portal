@@ -13,10 +13,13 @@ import {
   cannotResolve,
   reviewResolution,
   forwardComplaint,
+  respondForward,
   holdComplaint,
   resumeComplaint,
   closeComplaint,
+  approveClosure,
   reopenComplaint,
+  escalateComplaint,
   uploadEvidence,
   revealCitizenPhone,
   listComplaintsSchema,
@@ -27,9 +30,12 @@ import {
   cannotResolveSchema,
   reviewSchema,
   forwardSchema,
+  forwardRespondSchema,
   holdSchema,
   closeSchema,
+  closeApproveSchema,
   reopenSchema,
+  escalateSchema,
   revealCitizenPhoneSchema
 } from './complaintsController.js';
 import { validateRequest } from '../../middleware/validationMiddleware.js';
@@ -116,10 +122,19 @@ router.post(
 router.post(
   '/complaints/:id/forward',
   requireAuth,
-  requireRoles(Role.WARD_OFFICER),
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
   validateRequest({ params: complaintIdParamSchema, body: forwardSchema }),
   idempotencyMiddleware,
   forwardComplaint
+);
+
+router.post(
+  '/complaints/:id/forward/respond',
+  requireAuth,
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
+  validateRequest({ params: complaintIdParamSchema, body: forwardRespondSchema }),
+  idempotencyMiddleware,
+  respondForward
 );
 
 router.post(
@@ -143,19 +158,37 @@ router.post(
 router.post(
   '/complaints/:id/close',
   requireAuth,
-  requireRoles(Role.WARD_OFFICER),
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
   validateRequest({ params: complaintIdParamSchema, body: closeSchema }),
   idempotencyMiddleware,
   closeComplaint
 );
 
 router.post(
+  '/complaints/:id/close/approve',
+  requireAuth,
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
+  validateRequest({ params: complaintIdParamSchema, body: closeApproveSchema }),
+  idempotencyMiddleware,
+  approveClosure
+);
+
+router.post(
   '/complaints/:id/reopen',
   requireAuth,
-  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER),
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
   validateRequest({ params: complaintIdParamSchema, body: reopenSchema }),
   idempotencyMiddleware,
   reopenComplaint
+);
+
+router.post(
+  '/complaints/:id/escalate',
+  requireAuth,
+  requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
+  validateRequest({ params: complaintIdParamSchema, body: escalateSchema }),
+  idempotencyMiddleware,
+  escalateComplaint
 );
 
 router.post(

@@ -11,6 +11,10 @@ export interface TransitionContext {
     statusBeforeHold?: ComplaintStatus | null;
     forwardCount?: number;
     resolverId?: string | null;
+    proposerId?: string | null;
+    isUnderArbitration?: boolean;
+    arbitrationNodeId?: string | null;
+    pendingClosureProposalId?: string | null;
   };
   action: string;
   targetStatus: ComplaintStatus;
@@ -161,11 +165,56 @@ export async function validateStatusTransition(
         throw new TransitionError(errorMsg, 'INVALID_TRANSITION', 400);
       }
 
+      // Arbitration requirement rule
+      if (rules.requiresArbitration && !complaint.isUnderArbitration) {
+        const errorMsg = `Action '${action}' requires complaint to be under arbitration`;
+        logger.warn({ ctx, error: errorMsg }, 'Illegal status transition rejected: REQUIRES_ARBITRATION');
+
+        await logRejectedTransition(prisma, {
+          tenantId,
+          actorId: actor.userId,
+          actorRole: actorRoleStr,
+          complaintId: complaint.id,
+          fromStatus: complaint.currentStatus,
+          toStatus: targetStatus,
+          action,
+          reason,
+          code: 'INVALID_TRANSITION',
+          error: errorMsg
+        });
+
+        throw new TransitionError(errorMsg, 'INVALID_TRANSITION', 400);
+      }
+
       // Separation of duties rule (resolver cannot approve)
       if (rules.disallowResolverApproval) {
         const resolverId = extraContext?.resolverId || complaint.resolverId || complaint.currentOwnerId;
         if (resolverId && resolverId === actor.userId) {
           const errorMsg = 'Separation of duties: The resolver cannot approve their own resolution';
+          logger.warn({ ctx, error: errorMsg }, 'Illegal status transition rejected: SEPARATION_OF_DUTIES');
+
+          await logRejectedTransition(prisma, {
+            tenantId,
+            actorId: actor.userId,
+            actorRole: actorRoleStr,
+            complaintId: complaint.id,
+            fromStatus: complaint.currentStatus,
+            toStatus: targetStatus,
+            action,
+            reason,
+            code: 'FORBIDDEN',
+            error: errorMsg
+          });
+
+          throw new TransitionError(errorMsg, 'FORBIDDEN', 403);
+        }
+      }
+
+      // Separation of duties rule for closure approval (proposer cannot approve)
+      if (rules.disallowProposerApproval) {
+        const proposerId = extraContext?.proposerId || complaint.proposerId;
+        if (proposerId && proposerId === actor.userId) {
+          const errorMsg = 'Separation of duties: The proposer cannot approve their own closure proposal';
           logger.warn({ ctx, error: errorMsg }, 'Illegal status transition rejected: SEPARATION_OF_DUTIES');
 
           await logRejectedTransition(prisma, {
@@ -329,21 +378,21 @@ export const LIFECYCLE_TRANSITIONS = [
       fromStatus: status,
       toStatus: ComplaintStatus.CLOSED_FAKE,
       action: 'CLOSE',
-      allowedRoles: [Role.WARD_OFFICER, Role.SUPER_ADMIN],
+      allowedRoles: [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
       extraRules: JSON.stringify({ requiresReason: true })
     },
     {
       fromStatus: status,
       toStatus: ComplaintStatus.CLOSED_DUPLICATE,
       action: 'CLOSE',
-      allowedRoles: [Role.WARD_OFFICER, Role.SUPER_ADMIN],
+      allowedRoles: [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
       extraRules: JSON.stringify({ requiresReason: true })
     },
     {
       fromStatus: status,
       toStatus: ComplaintStatus.CLOSED_NOT_IN_JURISDICTION,
       action: 'CLOSE',
-      allowedRoles: [Role.WARD_OFFICER, Role.SUPER_ADMIN],
+      allowedRoles: [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
       extraRules: JSON.stringify({ requiresReason: true })
     }
   ]),
@@ -362,7 +411,39 @@ export const LIFECYCLE_TRANSITIONS = [
     action: 'FORWARD',
     allowedRoles: [Role.WARD_OFFICER, Role.SUPER_ADMIN],
     extraRules: JSON.stringify({ requiresReason: true })
-  }))
+  })),
+  // 14. ARBITRATION_FORWARD: Any open status -> SUBMITTED (Zone officer / Commissioner re-forward under arbitration)
+  ...[ComplaintStatus.SUBMITTED, ComplaintStatus.SEEN, ComplaintStatus.ASSIGNED, ComplaintStatus.IN_PROGRESS, ComplaintStatus.REOPENED].map((status) => ({
+    fromStatus: status,
+    toStatus: ComplaintStatus.SUBMITTED,
+    action: 'ARBITRATION_FORWARD',
+    allowedRoles: [Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
+    extraRules: JSON.stringify({ requiresReason: true, requiresArbitration: true })
+  })),
+  // 15. CLOSE_APPROVE: Any open status -> CLOSED_FAKE, CLOSED_DUPLICATE, CLOSED_NOT_IN_JURISDICTION
+  ...[ComplaintStatus.SUBMITTED, ComplaintStatus.SEEN, ComplaintStatus.ASSIGNED, ComplaintStatus.IN_PROGRESS, ComplaintStatus.REOPENED].flatMap((status) => [
+    {
+      fromStatus: status,
+      toStatus: ComplaintStatus.CLOSED_FAKE,
+      action: 'CLOSE_APPROVE',
+      allowedRoles: [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
+      extraRules: JSON.stringify({ disallowProposerApproval: true })
+    },
+    {
+      fromStatus: status,
+      toStatus: ComplaintStatus.CLOSED_DUPLICATE,
+      action: 'CLOSE_APPROVE',
+      allowedRoles: [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
+      extraRules: JSON.stringify({ disallowProposerApproval: true })
+    },
+    {
+      fromStatus: status,
+      toStatus: ComplaintStatus.CLOSED_NOT_IN_JURISDICTION,
+      action: 'CLOSE_APPROVE',
+      allowedRoles: [Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN],
+      extraRules: JSON.stringify({ disallowProposerApproval: true })
+    }
+  ])
 ];
 
 export async function seedStatusTransitionsForTenant(prisma: PrismaClient, tenantId: string) {

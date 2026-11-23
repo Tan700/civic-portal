@@ -23,6 +23,8 @@ export interface AppSettings {
   max_forward_count: number;
   enable_self_accept: boolean;
   close_requires_second_approver: boolean;
+  closure_second_approval_required: Record<string, boolean>;
+  closure_second_approval_roles: string[];
   display_devanagari_digits: boolean;
   idempotency_in_progress_timeout_seconds: number;
 }
@@ -49,7 +51,18 @@ export const DEFAULT_TBD_SETTINGS: AppSettings = {
   max_hold_duration_days: 14,
   max_forward_count: 3,
   enable_self_accept: false,
-  close_requires_second_approver: true,
+  close_requires_second_approver: false,
+  closure_second_approval_required: {
+    CLOSED_FAKE: false,
+    CLOSED_DUPLICATE: false,
+    CLOSED_NOT_IN_JURISDICTION: false
+  },
+  closure_second_approval_roles: [
+    'WARD_OFFICER',
+    'ZONE_OFFICER',
+    'COMMISSIONER',
+    'SUPER_ADMIN'
+  ],
   display_devanagari_digits: false,
   idempotency_in_progress_timeout_seconds: 60
 };
@@ -100,6 +113,13 @@ function parseSettingValue(val: string, fallback: any): any {
   if (typeof fallback === 'number') {
     const num = Number(val);
     return isNaN(num) ? fallback : num;
+  }
+  if (typeof fallback === 'object' && fallback !== null) {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return fallback;
+    }
   }
   return val;
 }

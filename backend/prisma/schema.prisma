@@ -66,6 +66,12 @@ enum ForwardStatus {
   REJECTED
 }
 
+enum ProposalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum FlagStatus {
   OPEN
   CONFIRMED
@@ -120,6 +126,7 @@ model Tenant {
   idempotencyKeys  IdempotencyKey[]
   reports          Report[]
   statusTransitions StatusTransition[]
+  closureProposals ClosureProposal[]
 
   @@map("tenants")
 }
@@ -144,6 +151,8 @@ model OrgNode {
   complaints      Complaint[]      @relation("ComplaintWard")
   forwardsFrom    Forward[]        @relation("ForwardFromWard")
   forwardsTo      Forward[]        @relation("ForwardToWard")
+  arbitratedComplaints Complaint[] @relation("ComplaintArbitrationNode")
+  escalationTargets EscalationEvent[] @relation("EscalationTargetNode")
 
   @@unique([tenantId, code])
   @@index([tenantId, path])
@@ -193,6 +202,8 @@ model User {
   auditsAssigned  Audit[]          @relation("AuditAuditor")
   notifications   Notification[]
   reportsRequested Report[]
+  closureProposalsProposed ClosureProposal[] @relation("ClosureProposedBy")
+  closureProposalsApproved ClosureProposal[] @relation("ClosureApprovedBy")
 
   @@unique([tenantId, phone])
   @@map("users")
@@ -311,6 +322,9 @@ model Complaint {
   source                String          @default("WHATSAPP_BOT")
   forwardCount          Int             @default(0)
   statusBeforeHold      ComplaintStatus?
+  isUnderArbitration    Boolean         @default(false)
+  arbitrationNodeId     String?
+  pendingClosureProposalId String?      @unique
   createdAt             DateTime        @default(now())
   updatedAt             DateTime        @updatedAt
 
@@ -319,6 +333,7 @@ model Complaint {
   subtype      Subtype      @relation(fields: [subtypeId], references: [id])
   department   Department   @relation(fields: [departmentId], references: [id])
   wardNode     OrgNode      @relation("ComplaintWard", fields: [wardNodeId], references: [id])
+  arbitrationNode OrgNode?  @relation("ComplaintArbitrationNode", fields: [arbitrationNodeId], references: [id])
   currentOwner User?        @relation("ComplaintCurrentOwner", fields: [currentOwnerId], references: [id])
 
   attachments       ComplaintAttachment[]
@@ -331,6 +346,7 @@ model Complaint {
   integrityFlags    IntegrityFlag[]
   audits            Audit[]
   messageDeliveries MessageDelivery[]
+  closureProposals  ClosureProposal[] @relation("ComplaintClosureProposals")
 
   @@unique([tenantId, number])
   @@index([location], type: Gist)
@@ -427,6 +443,7 @@ model Forward {
   reason        String
   status        ForwardStatus @default(PENDING)
   outcomeNotes  String?
+  pendingComplaintId String? @unique
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
@@ -527,6 +544,7 @@ model EscalationEvent {
   tenantId         String
   complaintId      String
   ruleId           String?
+  targetNodeId     String?
   triggeredAt      DateTime @default(now())
   escalatedToRole  Role
   notes            String?
@@ -535,9 +553,34 @@ model EscalationEvent {
   tenant    Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   complaint Complaint       @relation(fields: [complaintId], references: [id], onDelete: Cascade)
   rule      EscalationRule? @relation(fields: [ruleId], references: [id])
+  targetNode OrgNode?       @relation("EscalationTargetNode", fields: [targetNodeId], references: [id])
 
   @@index([tenantId, complaintId])
   @@map("escalation_events")
+}
+
+model ClosureProposal {
+  id                 String          @id @default(uuid())
+  tenantId           String
+  complaintId        String
+  proposedById       String
+  proposedClosure    ComplaintStatus
+  reason             String
+  status             ProposalStatus  @default(PENDING)
+  approvedById       String?
+  decisionNote       String?
+  decidedAt          DateTime?
+  pendingComplaintId String?         @unique
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  tenant             Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  complaint          Complaint       @relation("ComplaintClosureProposals", fields: [complaintId], references: [id], onDelete: Cascade)
+  proposedBy         User            @relation("ClosureProposedBy", fields: [proposedById], references: [id])
+  approvedBy         User?           @relation("ClosureApprovedBy", fields: [approvedById], references: [id])
+
+  @@index([tenantId, complaintId])
+  @@map("closure_proposals")
 }
 
 model IntegrityFlag {

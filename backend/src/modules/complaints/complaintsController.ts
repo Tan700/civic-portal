@@ -6,8 +6,8 @@ import { hasAnyRole } from '../../security/permissions.js';
 import { computeSha256, computePerceptualHash } from '../../utils/hash.js';
 import { storageService } from '../../services/storageService.js';
 import { getSetting } from '../../config/settings.js';
-import { ComplaintStatus, Role, Priority } from '@prisma/client';
-import { validateStatusTransition, logRejectedTransition } from '../../services/transitionValidator.js';
+import { ComplaintStatus, Role, Priority, ForwardStatus, ProposalStatus, OrgNode } from '@prisma/client';
+import { validateStatusTransition, logRejectedTransition, TransitionError } from '../../services/transitionValidator.js';
 
 export const listComplaintsSchema = z.object({
   wardNodeId: z.string().uuid().optional(),
@@ -80,8 +80,12 @@ export const closeSchema = z.object({
 });
 
 export const closeApproveSchema = z.object({
-  decision: z.enum(['APPROVE', 'REJECT']),
-  note: z.string().optional()
+  decision: z.enum(['APPROVE', 'REJECT']).optional(),
+  action: z.enum(['APPROVE', 'REJECT']).optional(),
+  note: z.string().optional(),
+  reason: z.string().optional()
+}).refine((data) => Boolean(data.decision || data.action), {
+  message: 'Either decision or action must be APPROVE or REJECT'
 });
 
 export const reopenSchema = z.object({
@@ -89,20 +93,267 @@ export const reopenSchema = z.object({
 });
 
 export const escalateSchema = z.object({
-  targetRole: z.nativeEnum(Role),
+  targetLevel: z.string().optional(),
+  targetNodeId: z.string().uuid().optional(),
+  targetRole: z.nativeEnum(Role).optional(),
   reason: z.string().min(3)
+}).refine((data) => data.targetLevel || data.targetNodeId || data.targetRole, {
+  message: 'At least one of targetLevel, targetNodeId, or targetRole must be specified'
 });
 
 export const revealCitizenPhoneSchema = z.object({
   reason: z.string().min(5, 'Reason is mandatory and must be at least 5 characters')
 });
 
+/**
+ * Finds the nearest common ancestor (NCA) of two wards in the org tree.
+ * Compares discrete path segments element by element (never string prefix).
+ */
+export async function findNearestCommonAncestor(
+  prismaClient: typeof prisma,
+  tenantId: string,
+  wardAId: string,
+  wardBId: string
+): Promise<OrgNode> {
+  const [nodeA, nodeB] = await Promise.all([
+    prismaClient.orgNode.findUnique({ where: { id: wardAId } }),
+    prismaClient.orgNode.findUnique({ where: { id: wardBId } })
+  ]);
+
+  if (!nodeA || !nodeB) {
+    throw new Error('Org nodes for common ancestor comparison not found');
+  }
+
+  const segA = nodeA.path.split('/').filter(Boolean);
+  const segB = nodeB.path.split('/').filter(Boolean);
+
+  const commonSegments: string[] = [];
+  const minLen = Math.min(segA.length, segB.length);
+  for (let i = 0; i < minLen; i++) {
+    if (segA[i] === segB[i]) {
+      commonSegments.push(segA[i]);
+    } else {
+      break;
+    }
+  }
+
+  if (commonSegments.length === 0) {
+    throw new Error('No common ancestor path between the two org nodes');
+  }
+
+  const commonPath = '/' + commonSegments.join('/');
+  const ancestorNode = await prismaClient.orgNode.findFirst({
+    where: {
+      tenantId,
+      path: commonPath
+    }
+  });
+
+  if (!ancestorNode) {
+    throw new Error(`Ancestor org node with path ${commonPath} not found`);
+  }
+
+  return ancestorNode;
+}
+
+/**
+ * Checks whether the given user is authorized to arbitrate a complaint.
+ * Anyone whose assignment node is the arbitration node or an ancestor of it may arbitrate.
+ */
+export async function canUserArbitrate(
+  prismaClient: typeof prisma,
+  tenantId: string,
+  userId: string,
+  roles: Role[],
+  arbitrationNodeId: string
+): Promise<boolean> {
+  if (roles.includes(Role.SUPER_ADMIN) || roles.includes(Role.COMMISSIONER)) {
+    return true;
+  }
+
+  const arbitrationNode = await prismaClient.orgNode.findUnique({ where: { id: arbitrationNodeId } });
+  if (!arbitrationNode) return false;
+
+  const userAssignments = await prismaClient.userAssignment.findMany({
+    where: { tenantId, userId, active: true },
+    include: { orgNode: true }
+  });
+
+  const arbSegments = arbitrationNode.path.split('/').filter(Boolean);
+
+  for (const assignment of userAssignments) {
+    const userSegments = assignment.orgNode.path.split('/').filter(Boolean);
+    if (userSegments.length <= arbSegments.length) {
+      const isAncestorOrSelf = userSegments.every((seg, idx) => seg === arbSegments[idx]);
+      if (isAncestorOrSelf) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Resolves an escalation target to an ancestor org node of the complaint ward
+ * that is strictly above the caller's own assignment node.
+ */
+export async function resolveEscalationTarget(
+  prismaClient: typeof prisma,
+  tenantId: string,
+  wardNodeId: string,
+  callerUserId: string,
+  callerRoles: Role[],
+  target: { targetLevel?: string; targetNodeId?: string; targetRole?: Role }
+): Promise<{ targetNode: OrgNode; escalatedToRole: Role }> {
+  if (target.targetRole === Role.SUPER_ADMIN) {
+    throw new TransitionError('SUPER_ADMIN is never an escalation target', 'INVALID_TRANSITION', 400);
+  }
+
+  const wardNode = await prismaClient.orgNode.findUnique({ where: { id: wardNodeId } });
+  if (!wardNode) {
+    throw new TransitionError('Complaint ward not found', 'INVALID_TRANSITION', 400);
+  }
+
+  const wardSegments = wardNode.path.split('/').filter(Boolean);
+  const ancestorPaths: string[] = [];
+  for (let i = 1; i < wardSegments.length; i++) {
+    ancestorPaths.push('/' + wardSegments.slice(0, i).join('/'));
+  }
+
+  const ancestorNodes = await prismaClient.orgNode.findMany({
+    where: {
+      tenantId,
+      path: { in: ancestorPaths }
+    }
+  });
+
+  let targetNode: OrgNode | undefined;
+
+  if (target.targetNodeId) {
+    targetNode = ancestorNodes.find((n) => n.id === target.targetNodeId);
+    if (!targetNode) {
+      throw new TransitionError('Target node is not an ancestor of the complaint ward', 'INVALID_TRANSITION', 400);
+    }
+  } else if (target.targetLevel) {
+    const levelUpper = target.targetLevel.toUpperCase();
+    targetNode = ancestorNodes.find((n) => n.type.toUpperCase() === levelUpper || n.code.toUpperCase() === levelUpper);
+    if (!targetNode) {
+      throw new TransitionError(`No ancestor node matches target level '${target.targetLevel}'`, 'INVALID_TRANSITION', 400);
+    }
+  } else if (target.targetRole) {
+    if (target.targetRole === Role.ZONE_OFFICER) {
+      targetNode = ancestorNodes.find((n) => n.type === 'ZONE');
+    } else if (target.targetRole === Role.COMMISSIONER) {
+      targetNode = ancestorNodes.find((n) => n.type === 'CORPORATION');
+    }
+    if (!targetNode) {
+      throw new TransitionError(`No ancestor node matches target role '${target.targetRole}'`, 'INVALID_TRANSITION', 400);
+    }
+  }
+
+  if (!targetNode) {
+    throw new TransitionError('Could not resolve escalation target node', 'INVALID_TRANSITION', 400);
+  }
+
+  const callerAssignments = await prismaClient.userAssignment.findMany({
+    where: { tenantId, userId: callerUserId, active: true },
+    include: { orgNode: true }
+  });
+
+  const targetSegments = targetNode.path.split('/').filter(Boolean);
+
+  if (callerRoles.includes(Role.COMMISSIONER) && targetSegments.length >= 1) {
+    throw new TransitionError('Cannot escalate beyond corporation level', 'INVALID_TRANSITION', 400);
+  }
+
+  let hasValidLowerAssignment = false;
+  for (const asgn of callerAssignments) {
+    const asgnSegments = asgn.orgNode.path.split('/').filter(Boolean);
+    if (targetSegments.length < asgnSegments.length) {
+      const isStrictPrefix = targetSegments.every((seg, idx) => seg === asgnSegments[idx]);
+      if (isStrictPrefix) {
+        hasValidLowerAssignment = true;
+        break;
+      }
+    }
+  }
+
+  if (!hasValidLowerAssignment && callerAssignments.length === 0) {
+    if (targetSegments.length < wardSegments.length) {
+      hasValidLowerAssignment = true;
+    }
+  }
+
+  if (!hasValidLowerAssignment) {
+    throw new TransitionError('Escalation target must be strictly above caller in org tree', 'INVALID_TRANSITION', 400);
+  }
+
+  let escalatedToRole: Role = Role.COMMISSIONER;
+  if (targetNode.type === 'ZONE') {
+    escalatedToRole = Role.ZONE_OFFICER;
+  } else if (targetNode.type === 'CORPORATION') {
+    escalatedToRole = Role.COMMISSIONER;
+  } else if (targetNode.type === 'WARD') {
+    escalatedToRole = Role.WARD_OFFICER;
+  }
+
+  return { targetNode, escalatedToRole };
+}
+
+/**
+ * Checks whether an action is blocked due to a pending forward, ongoing arbitration,
+ * or a pending closure proposal.
+ */
+async function checkActionBlocked(
+  complaint: { id: string; isUnderArbitration?: boolean; pendingClosureProposalId?: string | null },
+  req: Request,
+  res: Response,
+  allowedDuringPendingProposal = false
+): Promise<boolean> {
+  const pendingForward = await prisma.forward.findFirst({
+    where: { complaintId: complaint.id, status: ForwardStatus.PENDING }
+  });
+  if (pendingForward) {
+    res.status(400).json({
+      code: 'INVALID_TRANSITION',
+      message: 'Action blocked: Complaint has a pending forward awaiting response',
+      requestId: req.id
+    });
+    return true;
+  }
+
+  if (complaint.isUnderArbitration) {
+    res.status(400).json({
+      code: 'INVALID_TRANSITION',
+      message: 'Action blocked: Complaint is under arbitration and can only be re-forwarded by the arbitrating officer',
+      requestId: req.id
+    });
+    return true;
+  }
+
+  if (complaint.pendingClosureProposalId && !allowedDuringPendingProposal) {
+    res.status(400).json({
+      code: 'INVALID_TRANSITION',
+      message: 'Action blocked: Complaint has a pending closure proposal awaiting second approval',
+      requestId: req.id
+    });
+    return true;
+  }
+
+  return false;
+}
+
 export function computeAllowedActions(
   complaint: {
     currentStatus: ComplaintStatus;
     wardNodeId: string;
     currentOwnerId?: string | null;
+    isUnderArbitration?: boolean;
+    pendingClosureProposalId?: string | null;
+    forwards?: Array<{ id: string; status: ForwardStatus; toWardId: string; fromWardId: string }>;
     events?: Array<{ actorId?: string | null; action?: string }>;
+    closureProposals?: Array<{ id: string; status: ProposalStatus; proposedById: string }>;
   },
   user: { userId: string; roles: string[] },
   userScope: { isCityWide: boolean; allowedWardNodeIds: string[] }
@@ -113,6 +364,41 @@ export function computeAllowedActions(
   // Auditor is strictly read-only
   if (roles.includes(Role.AUDITOR) && roles.length === 1) {
     return [];
+  }
+
+  // 1. Pending forward check
+  const pendingForward = complaint.forwards?.find((f) => f.status === ForwardStatus.PENDING);
+  if (pendingForward) {
+    const isReceivingWard = userScope.isCityWide || userScope.allowedWardNodeIds.includes(pendingForward.toWardId);
+    if (isReceivingWard && roles.some((r) => ([Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN] as string[]).includes(r))) {
+      return ['FORWARD_RESPOND'];
+    }
+    return [];
+  }
+
+  // 2. Under arbitration check
+  if (complaint.isUnderArbitration) {
+    const canArbitrateRole = roles.some((r) => ([Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN] as string[]).includes(r));
+    if (canArbitrateRole) {
+      return ['FORWARD'];
+    }
+    return [];
+  }
+
+  // 3. Pending closure proposal check
+  const hasPendingProposal = Boolean(complaint.pendingClosureProposalId);
+  if (hasPendingProposal) {
+    const isManager = roles.some((r) => ([Role.SUPER_ADMIN, Role.COMMISSIONER, Role.ZONE_OFFICER, Role.WARD_OFFICER] as string[]).includes(r))
+      && (userScope.isCityWide || userScope.allowedWardNodeIds.includes(complaint.wardNodeId));
+
+    if (isManager) {
+      actions.push('REVEAL_PHONE', 'ESCALATE');
+      const activeProposal = complaint.closureProposals?.find((p) => p.status === ProposalStatus.PENDING);
+      if (!activeProposal || activeProposal.proposedById !== user.userId) {
+        actions.push('APPROVE_CLOSURE', 'REJECT_CLOSURE');
+      }
+    }
+    return Array.from(new Set(actions));
   }
 
   const isFieldOfficer = roles.includes(Role.FIELD_OFFICER);
@@ -197,7 +483,9 @@ export async function listComplaints(req: Request, res: Response, next: NextFunc
           category: true,
           department: true,
           wardNode: true,
-          currentOwner: true
+          currentOwner: true,
+          forwards: true,
+          closureProposals: true
         }
       }),
       prisma.complaint.count({ where })
@@ -230,6 +518,13 @@ export async function listComplaints(req: Request, res: Response, next: NextFunc
       totalAgeSeconds: Math.floor((Date.now() - c.originalCreatedAt.getTime()) / 1000),
       timeSpentCurrentWardSeconds: Math.floor((Date.now() - c.updatedAt.getTime()) / 1000),
       forwardCount: c.forwardCount,
+      isUnderArbitration: c.isUnderArbitration,
+      arbitrationNodeId: c.arbitrationNodeId,
+      hasPendingClosure: Boolean(c.pendingClosureProposalId),
+      pendingForwardSummary: (() => {
+        const pf = c.forwards?.find((f) => f.status === ForwardStatus.PENDING);
+        return pf ? { id: pf.id, fromWardId: pf.fromWardId, toWardId: pf.toWardId, status: pf.status } : null;
+      })(),
       allowedActions: computeAllowedActions(c, req.user!, req.userScope!),
       originalCreatedAt: c.originalCreatedAt.toISOString(),
       updatedAt: c.updatedAt.toISOString()
@@ -270,7 +565,8 @@ export async function getComplaintById(req: Request, res: Response, next: NextFu
             holdBy: true,
             resumedBy: true
           }
-        }
+        },
+        closureProposals: true
       }
     });
 
@@ -316,6 +612,13 @@ export async function getComplaintById(req: Request, res: Response, next: NextFu
       totalAgeSeconds: Math.floor((Date.now() - complaint.originalCreatedAt.getTime()) / 1000),
       timeSpentCurrentWardSeconds: Math.floor((Date.now() - complaint.updatedAt.getTime()) / 1000),
       forwardCount: complaint.forwardCount,
+      isUnderArbitration: complaint.isUnderArbitration,
+      arbitrationNodeId: complaint.arbitrationNodeId,
+      hasPendingClosure: Boolean(complaint.pendingClosureProposalId),
+      pendingForwardSummary: (() => {
+        const pf = complaint.forwards.find((f) => f.status === ForwardStatus.PENDING);
+        return pf ? { id: pf.id, fromWardId: pf.fromWardId, toWardId: pf.toWardId, status: pf.status } : null;
+      })(),
       allowedActions: computeAllowedActions(complaint, req.user!, req.userScope!),
       originalCreatedAt: complaint.originalCreatedAt.toISOString(),
       updatedAt: complaint.updatedAt.toISOString(),
@@ -466,6 +769,7 @@ export async function markSeen(req: Request, res: Response, next: NextFunction) 
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition: SUBMITTED -> SEEN
     await validateStatusTransition(prisma, {
@@ -533,6 +837,7 @@ export async function assignComplaint(req: Request, res: Response, next: NextFun
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -631,6 +936,7 @@ export async function selfAcceptComplaint(req: Request, res: Response, next: Nex
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -710,6 +1016,7 @@ export async function checkin(req: Request, res: Response, next: NextFunction) {
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -831,6 +1138,7 @@ export async function resolveComplaint(req: Request, res: Response, next: NextFu
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -937,6 +1245,7 @@ export async function cannotResolve(req: Request, res: Response, next: NextFunct
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -1019,6 +1328,7 @@ export async function reviewResolution(req: Request, res: Response, next: NextFu
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     const resolverId = complaint.events[0]?.actorId || complaint.currentOwnerId;
     const transitionAction = action === 'APPROVE' ? 'REVIEW_APPROVE' : 'REVIEW_REJECT';
@@ -1101,6 +1411,138 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Block if a pending closure proposal exists
+    if (complaint.pendingClosureProposalId) {
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Action blocked: Complaint has a pending closure proposal awaiting second approval',
+        requestId: req.id
+      });
+    }
+
+    // Block if another forward is already PENDING (enforce one pending forward per complaint)
+    const existingPendingForward = await prisma.forward.findFirst({
+      where: { complaintId: complaint.id, status: ForwardStatus.PENDING }
+    });
+    if (existingPendingForward) {
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Action blocked: Complaint already has a pending forward awaiting response',
+        requestId: req.id
+      });
+    }
+
+    const prevWardId = complaint.wardNodeId;
+    const prevStatus = complaint.currentStatus;
+    const isUnderArb = complaint.isUnderArbitration;
+
+    if (isUnderArb) {
+      if (!complaint.arbitrationNodeId) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Complaint is under arbitration but has no arbitration node assigned',
+          requestId: req.id
+        });
+      }
+
+      const authorized = await canUserArbitrate(
+        prisma,
+        complaint.tenantId,
+        req.user!.userId,
+        req.userScope!.roles,
+        complaint.arbitrationNodeId
+      );
+
+      if (!authorized) {
+        return res.status(403).json({
+          code: 'FORBIDDEN',
+          message: 'Only the arbitrating officer for this complaint may re-forward it',
+          requestId: req.id
+        });
+      }
+
+      // Validate through central validator with action 'ARBITRATION_FORWARD'
+      await validateStatusTransition(prisma, {
+        tenantId: complaint.tenantId,
+        complaint: {
+          ...complaint,
+          isUnderArbitration: true
+        },
+        action: 'ARBITRATION_FORWARD',
+        targetStatus: ComplaintStatus.SUBMITTED,
+        actor: {
+          userId: req.user!.userId,
+          roles: req.userScope!.roles
+        },
+        reason
+      });
+
+      // Arbitration re-forward is allowed even if forward limit reached, but still increments count
+      const newForwardCount = complaint.forwardCount + 1;
+
+      const updateResult = await prisma.complaint.updateMany({
+        where: {
+          id: complaint.id,
+          currentStatus: prevStatus
+        },
+        data: {
+          wardNodeId: targetWardNodeId,
+          currentOwnerId: null,
+          currentStatus: ComplaintStatus.SUBMITTED,
+          forwardCount: newForwardCount,
+          isUnderArbitration: false,
+          arbitrationNodeId: null
+        }
+      });
+
+      if (updateResult.count === 0) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Complaint status was modified by another concurrent request',
+          requestId: req.id
+        });
+      }
+
+      await prisma.forward.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          fromWardId: prevWardId,
+          toWardId: targetWardNodeId,
+          forwardedById: req.user!.userId,
+          reason,
+          status: ForwardStatus.PENDING,
+          pendingComplaintId: complaint.id
+        }
+      });
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Arbitrating Officer',
+          role: req.userScope!.roles[0],
+          action: 'ARBITRATION_FORWARDED',
+          fromStatus: prevStatus,
+          toStatus: ComplaintStatus.SUBMITTED,
+          reason,
+          metadata: JSON.stringify({
+            arbitrationReForward: true,
+            targetWardNodeId,
+            forwardCount: newForwardCount
+          })
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        forwardCount: newForwardCount,
+        targetWardNodeId
+      });
+    }
+
+    // Normal forward flow (not under arbitration)
     // Validate transition
     await validateStatusTransition(prisma, {
       tenantId: complaint.tenantId,
@@ -1136,8 +1578,6 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
       });
     }
 
-    const prevWardId = complaint.wardNodeId;
-    const prevStatus = complaint.currentStatus;
     const newForwardCount = complaint.forwardCount + 1;
 
     const updateResult = await prisma.complaint.updateMany({
@@ -1181,7 +1621,8 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
         toWardId: targetWardNodeId,
         forwardedById: req.user!.userId,
         reason,
-        status: 'PENDING'
+        status: ForwardStatus.PENDING,
+        pendingComplaintId: complaint.id
       }
     });
 
@@ -1216,6 +1657,7 @@ export async function holdComplaint(req: Request, res: Response, next: NextFunct
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -1307,6 +1749,7 @@ export async function resumeComplaint(req: Request, res: Response, next: NextFun
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Target status is exactly the status the complaint had before ON_HOLD
     const exactResumeStatus = complaint.statusBeforeHold || complaint.holds[0]?.previousStatus || ComplaintStatus.ASSIGNED;
@@ -1389,6 +1832,7 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     const targetStatus = closureType as ComplaintStatus;
 
@@ -1405,15 +1849,77 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
       reason
     });
 
-    const requiresSecondApproval = await getSetting(prisma, complaint.tenantId, 'close_requires_second_approver');
     const prevStatus = complaint.currentStatus;
+
+    // Check if second approval is configured for this closure type
+    const secondApprovalRequiredMap = await getSetting(prisma, complaint.tenantId, 'closure_second_approval_required');
+    const closureKey = targetStatus.replace(/^CLOSED_/, '');
+    const isSecondApprovalRequiredForType = Boolean(
+      typeof secondApprovalRequiredMap === 'object' &&
+      secondApprovalRequiredMap !== null &&
+      (secondApprovalRequiredMap[targetStatus] || secondApprovalRequiredMap[closureKey])
+    );
+
+    const isWardOfficerOnly = req.userScope!.roles.includes(Role.WARD_OFFICER) &&
+      !req.userScope!.roles.some((r) => ([Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN] as Role[]).includes(r));
+
+    if (isWardOfficerOnly && isSecondApprovalRequiredForType) {
+      if (complaint.pendingClosureProposalId) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'A closure proposal is already pending for this complaint',
+          requestId: req.id
+        });
+      }
+
+      const proposal = await prisma.closureProposal.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          proposedById: req.user!.userId,
+          proposedClosure: targetStatus,
+          reason,
+          status: ProposalStatus.PENDING,
+          pendingComplaintId: complaint.id
+        }
+      });
+
+      await prisma.complaint.update({
+        where: { id: complaint.id },
+        data: { pendingClosureProposalId: proposal.id }
+      });
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Ward Officer',
+          role: Role.WARD_OFFICER,
+          action: 'CLOSURE_PROPOSED',
+          fromStatus: prevStatus,
+          toStatus: prevStatus,
+          reason,
+          metadata: JSON.stringify({ proposedClosure: targetStatus, proposalId: proposal.id })
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        status: prevStatus,
+        pendingApproval: true
+      });
+    }
 
     const updateResult = await prisma.complaint.updateMany({
       where: {
         id: complaint.id,
         currentStatus: prevStatus
       },
-      data: { currentStatus: targetStatus }
+      data: {
+        currentStatus: targetStatus,
+        pendingClosureProposalId: null
+      }
     });
 
     if (updateResult.count === 0) {
@@ -1441,8 +1947,8 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
         tenantId: complaint.tenantId,
         complaintId: complaint.id,
         actorId: req.user!.userId,
-        actorName: 'Ward Officer',
-        role: Role.WARD_OFFICER,
+        actorName: 'Civic Officer',
+        role: req.userScope!.roles[0],
         action: `CLOSED_${closureType}`,
         fromStatus: prevStatus,
         toStatus: targetStatus,
@@ -1453,7 +1959,7 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
     return res.status(200).json({
       success: true,
       status: targetStatus,
-      pendingApproval: requiresSecondApproval
+      pendingApproval: false
     });
   } catch (error) {
     next(error);
@@ -1467,6 +1973,7 @@ export async function reopenComplaint(req: Request, res: Response, next: NextFun
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
     assertComplaintInScope(complaint, req.userScope!);
+    if (await checkActionBlocked(complaint, req, res)) return;
 
     // Validate transition
     await validateStatusTransition(prisma, {
@@ -1667,6 +2174,425 @@ export async function revealCitizenPhone(req: Request, res: Response, next: Next
       complaintId: complaint.id,
       citizenPhone,
       revealedAt: new Date().toISOString()
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function respondForward(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { action, reason } = req.body;
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: {
+        forwards: {
+          orderBy: { createdAt: 'desc' }
+        }
+      }
+    });
+
+    if (!complaint) {
+      return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+    }
+
+    const pendingForward = complaint.forwards.find((f) => f.status === ForwardStatus.PENDING);
+    if (!pendingForward) {
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'No pending forward exists for this complaint',
+        requestId: req.id
+      });
+    }
+
+    // Role check: Only an officer of the receiving ward (or manager covering receiving ward)
+    const canActOnToWard = req.userScope!.isCityWide || req.userScope!.allowedWardNodeIds.includes(pendingForward.toWardId);
+    if (!canActOnToWard) {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Only an officer authorized for the receiving ward may respond to this forward',
+        requestId: req.id
+      });
+    }
+
+    if (action === 'ACCEPT') {
+      const updateForward = await prisma.forward.updateMany({
+        where: { id: pendingForward.id, status: ForwardStatus.PENDING },
+        data: {
+          status: ForwardStatus.ACCEPTED,
+          pendingComplaintId: null,
+          outcomeNotes: reason || 'Accepted by receiving ward'
+        }
+      });
+
+      if (updateForward.count === 0) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Forward has already been responded to',
+          requestId: req.id
+        });
+      }
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Ward Officer',
+          role: req.userScope!.roles[0],
+          action: 'FORWARD_ACCEPTED',
+          fromStatus: complaint.currentStatus,
+          toStatus: complaint.currentStatus,
+          reason: reason || 'Forward accepted'
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        forwardStatus: ForwardStatus.ACCEPTED,
+        currentWardId: pendingForward.toWardId
+      });
+    }
+
+    if (action === 'REJECT_TO_ZONE') {
+      if (!reason || !reason.trim()) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Reason is mandatory when rejecting a forward back for arbitration',
+          requestId: req.id
+        });
+      }
+
+      const ncaNode = await findNearestCommonAncestor(
+        prisma,
+        complaint.tenantId,
+        pendingForward.fromWardId,
+        pendingForward.toWardId
+      );
+
+      const updateForward = await prisma.forward.updateMany({
+        where: { id: pendingForward.id, status: ForwardStatus.PENDING },
+        data: {
+          status: ForwardStatus.REJECTED,
+          outcomeNotes: reason,
+          pendingComplaintId: null
+        }
+      });
+
+      if (updateForward.count === 0) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Forward has already been responded to',
+          requestId: req.id
+        });
+      }
+
+      await prisma.complaint.update({
+        where: { id: complaint.id },
+        data: {
+          isUnderArbitration: true,
+          arbitrationNodeId: ncaNode.id
+        }
+      });
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Ward Officer',
+          role: req.userScope!.roles[0],
+          action: 'FORWARD_REJECTED',
+          fromStatus: complaint.currentStatus,
+          toStatus: complaint.currentStatus,
+          reason,
+          metadata: JSON.stringify({
+            arbitrationNodeId: ncaNode.id,
+            arbitrationNodeType: ncaNode.type,
+            arbitrationNodePath: ncaNode.path
+          })
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        forwardStatus: ForwardStatus.REJECTED,
+        isUnderArbitration: true,
+        arbitrationNodeId: ncaNode.id
+      });
+    }
+
+    return res.status(400).json({
+      code: 'INVALID_ACTION',
+      message: 'Action must be ACCEPT or REJECT_TO_ZONE',
+      requestId: req.id
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function approveClosure(req: Request, res: Response, next: NextFunction) {
+  try {
+    const decision = (req.body.decision || req.body.action) as string;
+    const note = (req.body.note || req.body.reason) as string | undefined;
+    const complaint = await prisma.complaint.findUnique({
+      where: { id: req.params.id },
+      include: {
+        closureProposals: {
+          where: { status: ProposalStatus.PENDING },
+          take: 1
+        }
+      }
+    });
+
+    if (!complaint) {
+      return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+    }
+
+    const proposal = complaint.closureProposals[0];
+    if (!proposal) {
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'No pending closure proposal exists for this complaint',
+        requestId: req.id
+      });
+    }
+
+    // Separation of duties: proposer cannot approve or reject
+    if (proposal.proposedById === req.user!.userId) {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Separation of duties: The proposer cannot approve or reject their own closure proposal',
+        requestId: req.id
+      });
+    }
+
+    // Role check against closure_second_approval_roles
+    const allowedApprovalRoles = await getSetting(prisma, complaint.tenantId, 'closure_second_approval_roles');
+    const hasAllowedRole = req.userScope!.roles.some((r) => (allowedApprovalRoles as string[]).includes(r));
+    if (!hasAllowedRole) {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Your role is not authorized to approve closure proposals',
+        requestId: req.id
+      });
+    }
+
+    // Must be in scope
+    assertComplaintInScope(complaint, req.userScope!);
+
+    if (decision === 'APPROVE') {
+      await validateStatusTransition(prisma, {
+        tenantId: complaint.tenantId,
+        complaint: {
+          ...complaint,
+          proposerId: proposal.proposedById
+        },
+        action: 'CLOSE_APPROVE',
+        targetStatus: proposal.proposedClosure,
+        actor: {
+          userId: req.user!.userId,
+          roles: req.userScope!.roles
+        },
+        reason: note || proposal.reason,
+        extraContext: { proposerId: proposal.proposedById }
+      });
+
+      const updateProposal = await prisma.closureProposal.updateMany({
+        where: { id: proposal.id, status: ProposalStatus.PENDING },
+        data: {
+          status: ProposalStatus.APPROVED,
+          approvedById: req.user!.userId,
+          decisionNote: note || null,
+          decidedAt: new Date(),
+          pendingComplaintId: null
+        }
+      });
+
+      if (updateProposal.count === 0) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Closure proposal has already been decided',
+          requestId: req.id
+        });
+      }
+
+      await prisma.complaint.update({
+        where: { id: complaint.id },
+        data: {
+          currentStatus: proposal.proposedClosure,
+          pendingClosureProposalId: null
+        }
+      });
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Civic Approver',
+          role: req.userScope!.roles[0],
+          action: 'CLOSURE_APPROVED',
+          fromStatus: complaint.currentStatus,
+          toStatus: proposal.proposedClosure,
+          reason: note || proposal.reason
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        status: proposal.proposedClosure,
+        proposalStatus: ProposalStatus.APPROVED,
+        newStatus: proposal.proposedClosure
+      });
+    }
+
+    if (decision === 'REJECT') {
+      if (!note || !note.trim()) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Reason note is mandatory when rejecting a closure proposal',
+          requestId: req.id
+        });
+      }
+
+      const updateProposal = await prisma.closureProposal.updateMany({
+        where: { id: proposal.id, status: ProposalStatus.PENDING },
+        data: {
+          status: ProposalStatus.REJECTED,
+          approvedById: req.user!.userId,
+          decisionNote: note,
+          decidedAt: new Date(),
+          pendingComplaintId: null
+        }
+      });
+
+      if (updateProposal.count === 0) {
+        return res.status(400).json({
+          code: 'INVALID_TRANSITION',
+          message: 'Closure proposal has already been decided',
+          requestId: req.id
+        });
+      }
+
+      await prisma.complaint.update({
+        where: { id: complaint.id },
+        data: { pendingClosureProposalId: null }
+      });
+
+      await prisma.complaintEvent.create({
+        data: {
+          tenantId: complaint.tenantId,
+          complaintId: complaint.id,
+          actorId: req.user!.userId,
+          actorName: 'Civic Approver',
+          role: req.userScope!.roles[0],
+          action: 'CLOSURE_REJECTED',
+          fromStatus: complaint.currentStatus,
+          toStatus: complaint.currentStatus,
+          reason: note
+        }
+      });
+
+      return res.status(200).json({
+        success: true,
+        status: complaint.currentStatus,
+        proposalStatus: ProposalStatus.REJECTED,
+        currentStatus: complaint.currentStatus
+      });
+    }
+
+    return res.status(400).json({
+      code: 'INVALID_ACTION',
+      message: 'Decision must be APPROVE or REJECT',
+      requestId: req.id
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function escalateComplaint(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { targetLevel, targetNodeId, targetRole, reason } = req.body;
+    const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
+    if (!complaint) {
+      return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
+    }
+
+    assertComplaintInScope(complaint, req.userScope!);
+
+    if (!reason || !reason.trim()) {
+      return res.status(400).json({
+        code: 'INVALID_TRANSITION',
+        message: 'Reason is mandatory for manual escalation',
+        requestId: req.id
+      });
+    }
+
+    const { targetNode, escalatedToRole } = await resolveEscalationTarget(
+      prisma,
+      complaint.tenantId,
+      complaint.wardNodeId,
+      req.user!.userId,
+      req.userScope!.roles,
+      { targetLevel, targetNodeId, targetRole }
+    );
+
+    await prisma.escalationEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        targetNodeId: targetNode.id,
+        escalatedToRole,
+        notes: reason
+      }
+    });
+
+    await prisma.complaintEvent.create({
+      data: {
+        tenantId: complaint.tenantId,
+        complaintId: complaint.id,
+        actorId: req.user!.userId,
+        actorName: 'Civic Officer',
+        role: req.userScope!.roles[0],
+        action: 'ESCALATED',
+        fromStatus: complaint.currentStatus,
+        toStatus: complaint.currentStatus,
+        reason,
+        metadata: JSON.stringify({
+          targetNodeId: targetNode.id,
+          targetNodeType: targetNode.type,
+          targetNodeName: targetNode.name,
+          escalatedToRole
+        })
+      }
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        tenantId: complaint.tenantId,
+        actorId: req.user!.userId,
+        actorRole: req.userScope!.roles[0],
+        action: 'COMPLAINT_ESCALATED',
+        entityType: 'COMPLAINT',
+        entityId: complaint.id,
+        details: JSON.stringify({
+          targetNodeId: targetNode.id,
+          targetNodeType: targetNode.type,
+          escalatedToRole,
+          reason
+        })
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      targetNodeId: targetNode.id,
+      targetLevel: targetNode.type,
+      escalatedToRole,
+      targetRole: escalatedToRole
     });
   } catch (error) {
     next(error);
