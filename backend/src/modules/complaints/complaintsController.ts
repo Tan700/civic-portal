@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { prisma } from '../../db/client.js';
 import { buildComplaintScopeWhere, assertComplaintInScope } from '../../security/scope.js';
 import { hasAnyRole } from '../../security/permissions.js';
-import { calculateDistanceMeters } from '../../utils/geo.js';
 import { computeSha256, computePerceptualHash } from '../../utils/hash.js';
 import { storageService } from '../../services/storageService.js';
 import { getSetting } from '../../config/settings.js';
@@ -420,6 +419,25 @@ export async function getEvidence(req: Request, res: Response, next: NextFunctio
 
     assertComplaintInScope(complaint, req.userScope!);
 
+    // Query distances between evidence photos and complaint site using PostGIS ST_Distance
+    const attachmentsWithDistance = await prisma.$queryRaw<Array<{
+      id: string;
+      distanceMeters: number | null;
+    }>>`
+      SELECT 
+        a.id,
+        CASE 
+          WHEN a.location IS NOT NULL AND c.location IS NOT NULL 
+          THEN ROUND(ST_Distance(c.location, a.location)::numeric, 1)
+          ELSE NULL 
+        END AS "distanceMeters"
+      FROM complaint_attachments a
+      JOIN complaints c ON c.id = a."complaintId"
+      WHERE a."complaintId" = ${complaint.id}
+    `;
+
+    const distanceMap = new Map(attachmentsWithDistance.map((d) => [d.id, d.distanceMeters]));
+
     return res.status(200).json(
       complaint.attachments.map((a) => ({
         id: a.id,
@@ -432,6 +450,7 @@ export async function getEvidence(req: Request, res: Response, next: NextFunctio
         accuracy: a.accuracy,
         mockLocationFlag: a.mockLocationFlag,
         deviceId: a.deviceId,
+        distanceMeters: distanceMap.get(a.id) != null ? Number(distanceMap.get(a.id)) : null,
         capturedAtDevice: a.capturedAtDevice.toISOString(),
         receivedAtServer: a.receivedAtServer.toISOString()
       }))
@@ -704,8 +723,16 @@ export async function checkin(req: Request, res: Response, next: NextFunction) {
       }
     });
 
-    // Calculate geofence distance
-    const distanceMeters = calculateDistanceMeters(complaint.latitude, complaint.longitude, latitude, longitude);
+    // Calculate geofence distance using PostGIS ST_Distance on geography (longitude first, then latitude)
+    const [geoResult] = await prisma.$queryRaw<Array<{ distance_meters: number }>>`
+      SELECT ST_Distance(
+        c.location,
+        ST_SetSRID(ST_MakePoint(${longitude}, ${latitude}), 4326)::geography
+      ) AS distance_meters
+      FROM complaints c
+      WHERE c.id = ${complaint.id}
+    `;
+    const distanceMeters = geoResult ? Math.round(geoResult.distance_meters) : 0;
     const geofenceRadius = await getSetting(prisma, complaint.tenantId, 'geofence_radius_meters');
 
     if (distanceMeters > geofenceRadius) {
@@ -827,6 +854,29 @@ export async function resolveComplaint(req: Request, res: Response, next: NextFu
         message: 'Both BEFORE_PHOTO and AFTER_PHOTO attachments are mandatory to resolve a complaint',
         requestId: req.id
       });
+    }
+
+    // Resolve geofence check using PostGIS on geography
+    const afterAttachment = complaint.attachments.find((a) => a.id === afterAttachmentId);
+    if (afterAttachment?.latitude != null && afterAttachment?.longitude != null) {
+      const [resGeo] = await prisma.$queryRaw<Array<{ distance_meters: number }>>`
+        SELECT ST_Distance(
+          c.location,
+          a.location
+        ) AS distance_meters
+        FROM complaints c, complaint_attachments a
+        WHERE c.id = ${complaint.id} AND a.id = ${afterAttachmentId}
+      `;
+      const resolveDistanceMeters = resGeo ? Math.round(resGeo.distance_meters) : 0;
+      const geofenceRadius = await getSetting(prisma, complaint.tenantId, 'geofence_radius_meters');
+      if (resolveDistanceMeters > geofenceRadius) {
+        return res.status(400).json({
+          code: 'GEOFENCE_BREACH',
+          message: `Resolution photo location is ${resolveDistanceMeters}m away from site. Maximum allowed is ${geofenceRadius}m.`,
+          requestId: req.id,
+          details: { distanceMeters: resolveDistanceMeters, allowedRadius: geofenceRadius }
+        });
+      }
     }
 
     const prevStatus = complaint.currentStatus;

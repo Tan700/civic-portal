@@ -9,6 +9,7 @@ import {
   auditResultSchema
 } from './integrityController.js';
 import { validateRequest } from '../../middleware/validationMiddleware.js';
+import { idempotencyMiddleware } from '../../middleware/idempotencyMiddleware.js';
 import { requireAuth, requireRoles } from '../../middleware/authMiddleware.js';
 import { Role } from '@prisma/client';
 
@@ -33,6 +34,7 @@ router.post(
   requireAuth,
   requireRoles(Role.COMMISSIONER, Role.ZONE_OFFICER, Role.WARD_OFFICER, Role.SUPER_ADMIN),
   validateRequest({ body: resolveFlagSchema }),
+  idempotencyMiddleware,
   resolveFlag
 );
 
@@ -48,6 +50,7 @@ router.post(
   requireAuth,
   requireRoles(Role.AUDITOR),
   validateRequest({ body: auditResultSchema }),
+  idempotencyMiddleware,
   recordAuditResult
 );
 

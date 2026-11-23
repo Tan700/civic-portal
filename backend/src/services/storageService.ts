@@ -10,13 +10,12 @@ export interface StorageService {
 }
 
 export class LocalStorageService implements StorageService {
-  private uploadDir: string;
-
-  constructor() {
-    this.uploadDir = path.resolve(process.cwd(), env.STORAGE_LOCAL_DIR);
-    if (!fs.existsSync(this.uploadDir)) {
-      fs.mkdirSync(this.uploadDir, { recursive: true });
+  private get uploadDir(): string {
+    const dir = path.resolve(process.cwd(), process.env.STORAGE_LOCAL_DIR || env.STORAGE_LOCAL_DIR);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
+    return dir;
   }
 
   async saveFile(buffer: Buffer, originalFilename: string): Promise<string> {

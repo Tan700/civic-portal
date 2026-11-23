@@ -163,7 +163,6 @@ router.post(
   requireAuth,
   requireRoles(Role.WARD_OFFICER, Role.ZONE_OFFICER, Role.COMMISSIONER, Role.SUPER_ADMIN),
   validateRequest({ params: complaintIdParamSchema, body: revealCitizenPhoneSchema }),
-  idempotencyMiddleware,
   revealCitizenPhone
 );
 

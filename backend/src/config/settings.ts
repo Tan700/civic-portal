@@ -24,6 +24,7 @@ export interface AppSettings {
   enable_self_accept: boolean;
   close_requires_second_approver: boolean;
   display_devanagari_digits: boolean;
+  idempotency_in_progress_timeout_seconds: number;
 }
 
 export const DEFAULT_TBD_SETTINGS: AppSettings = {
@@ -49,7 +50,8 @@ export const DEFAULT_TBD_SETTINGS: AppSettings = {
   max_forward_count: 3,
   enable_self_accept: false,
   close_requires_second_approver: true,
-  display_devanagari_digits: false
+  display_devanagari_digits: false,
+  idempotency_in_progress_timeout_seconds: 60
 };
 
 // In-memory cache for fast lookups

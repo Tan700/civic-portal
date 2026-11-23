@@ -4,16 +4,17 @@ services:
     container_name: civic_postgres
     restart: always
     environment:
-      POSTGRES_USER: civic_user
-      POSTGRES_PASSWORD: civic_password
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
       POSTGRES_DB: civic_db
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./docker-init:/docker-entrypoint-initdb.d:ro
 
   minio:
-    image: minio/minio:latest
+    image: quay.io/minio/minio:RELEASE.2024-12-18T13-15-44Z
     container_name: civic_minio
     restart: always
     command: server /data --console-address ":9001"

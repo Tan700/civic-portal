@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { prisma } from '../../db/client.js';
 import { maskPhoneNumber } from '../../utils/logger.js';
 import { getSetting } from '../../config/settings.js';
-import { calculateDistanceMeters } from '../../utils/geo.js';
 import { ComplaintStatus, Priority } from '@prisma/client';
 import { env } from '../../config/env.js';
 
@@ -57,28 +56,28 @@ export async function createBotComplaint(req: Request, res: Response, next: Next
     const complaintNumber = `CMP-${new Date().getFullYear()}-${String(complaintCount + 1).padStart(4, '0')}`;
     const citizenRef = data.citizenReference || `CIT-${Date.now().toString().slice(-6)}`;
 
-    // Check for nearby duplicate complaint within duplicate radius & window
+    // Check for nearby duplicate complaint within duplicate radius & window using PostGIS ST_DWithin on geography
     const dupRadius = await getSetting(prisma, tenantId, 'duplicate_complaint_radius_meters');
     const dupHours = await getSetting(prisma, tenantId, 'duplicate_complaint_window_hours');
     const windowStart = new Date(Date.now() - dupHours * 3600 * 1000);
 
-    const existingComplaints = await prisma.complaint.findMany({
-      where: {
-        tenantId,
-        subtypeId: subtype.id,
-        createdAt: { gte: windowStart },
-        currentStatus: { notIn: ['CLOSED_FAKE', 'CLOSED_DUPLICATE', 'RESOLVED'] }
-      }
-    });
+    const nearbyDuplicates = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT c.id
+      FROM complaints c
+      WHERE c."tenantId" = ${tenantId}
+        AND c."subtypeId" = ${subtype.id}
+        AND c."currentStatus" NOT IN ('CLOSED_FAKE', 'CLOSED_DUPLICATE', 'RESOLVED')
+        AND c."createdAt" >= ${windowStart}
+        AND ST_DWithin(
+          c.location,
+          ST_SetSRID(ST_MakePoint(${data.longitude}, ${data.latitude}), 4326)::geography,
+          ${dupRadius}
+        )
+      ORDER BY c."createdAt" DESC
+      LIMIT 1
+    `;
 
-    let duplicateOf: string | null = null;
-    for (const ec of existingComplaints) {
-      const dist = calculateDistanceMeters(ec.latitude, ec.longitude, data.latitude, data.longitude);
-      if (dist <= dupRadius) {
-        duplicateOf = ec.id;
-        break;
-      }
-    }
+    const duplicateOf: string | null = nearbyDuplicates.length > 0 ? nearbyDuplicates[0].id : null;
 
     const complaint = await prisma.complaint.create({
       data: {

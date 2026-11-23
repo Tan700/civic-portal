@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
 enum Role {
@@ -301,6 +302,7 @@ model Complaint {
   latitude              Float
   longitude             Float
   accuracy              Float?
+  location              Unsupported("geography")? @default(dbgenerated("(st_setsrid(st_makepoint(longitude, latitude), 4326))::geography"))
   wardNodeId            String
   currentStatus         ComplaintStatus @default(SUBMITTED)
   currentOwnerId        String?
@@ -331,6 +333,7 @@ model Complaint {
   messageDeliveries MessageDelivery[]
 
   @@unique([tenantId, number])
+  @@index([location], type: Gist)
   @@index([tenantId, wardNodeId, currentStatus])
   @@index([tenantId, subtypeId])
   @@index([tenantId, departmentId])
@@ -349,6 +352,7 @@ model ComplaintAttachment {
   latitude         Float?
   longitude        Float?
   accuracy         Float?
+  location         Unsupported("geography")? @default(dbgenerated("\nCASE\n    WHEN ((latitude IS NOT NULL) AND (longitude IS NOT NULL)) THEN (st_setsrid(st_makepoint(longitude, latitude), 4326))::geography\n    ELSE NULL::geography\nEND"))
   mockLocationFlag Boolean        @default(false)
   deviceId         String?
   capturedAtDevice DateTime
@@ -359,6 +363,7 @@ model ComplaintAttachment {
   complaint Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
   device    Device?   @relation(fields: [deviceId], references: [id])
 
+  @@index([location], type: Gist)
   @@index([tenantId, complaintId])
   @@index([tenantId, sha256])
   @@map("complaint_attachments")
@@ -378,6 +383,7 @@ model ComplaintEvent {
   deviceId               String?
   latitude               Float?
   longitude              Float?
+  location               Unsupported("geography")? @default(dbgenerated("\nCASE\n    WHEN ((latitude IS NOT NULL) AND (longitude IS NOT NULL)) THEN (st_setsrid(st_makepoint(longitude, latitude), 4326))::geography\n    ELSE NULL::geography\nEND"))
   metadata               String?          // JSON string
   whatsappDeliveryStatus DeliveryStatus?
   createdAt              DateTime         @default(now())
@@ -385,6 +391,7 @@ model ComplaintEvent {
   tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   complaint Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
 
+  @@index([location], type: Gist)
   @@index([tenantId, complaintId, createdAt])
   @@map("complaint_events")
 }
@@ -693,19 +700,22 @@ model AuditLog {
 }
 
 model IdempotencyKey {
-  id           String   @id @default(uuid())
-  tenantId     String
-  key          String
-  endpoint     String
-  statusCode   Int
-  responseBody String   // Cached JSON response string
-  expiresAt    DateTime
-  createdAt    DateTime @default(now())
+  id             String   @id @default(uuid())
+  tenantId       String
+  userId         String   @default("SYSTEM")
+  endpoint       String
+  key            String
+  requestHash    String
+  status         String   // IN_PROGRESS | COMPLETED
+  responseStatus Int?
+  responseBody   String?  // Cached JSON response string
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
-  @@unique([tenantId, key])
-  @@index([expiresAt])
+  @@unique([tenantId, userId, endpoint, key])
+  @@index([status, createdAt])
   @@map("idempotency_keys")
 }
 
