@@ -91,6 +91,27 @@ components:
       description: Unique identifier of the complaint.
 
   schemas:
+    ErrorCode:
+      type: string
+      description: Standard application error code
+      enum:
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - NOT_FOUND
+        - VALIDATION_ERROR
+        - INVALID_TRANSITION
+        - FORWARD_LIMIT_REACHED
+        - GEOFENCE_BREACH
+        - IDEMPOTENCY_KEY_REUSED
+        - DEVICE_PENDING_APPROVAL
+        - DEVICE_REVOKED
+        - DEVICE_MISMATCH
+        - DEVICE_NOT_FOUND
+        - INVALID_REASON_CODE
+        - INVALID_TARGET_WARD
+        - TOO_MANY_REQUESTS
+        - INTERNAL_SERVER_ERROR
+
     ErrorResponse:
       type: object
       required:
@@ -99,9 +120,7 @@ components:
         - requestId
       properties:
         code:
-          type: string
-          example: FORBIDDEN
-          description: Standard application error code (e.g. FORBIDDEN, NOT_FOUND, UNAUTHORIZED, VALIDATION_ERROR, INVALID_TRANSITION, FORWARD_LIMIT_REACHED, GEOFENCE_BREACH, IDEMPOTENCY_KEY_REUSED)
+          $ref: '#/components/schemas/ErrorCode'
         message:
           type: string
           example: You do not have permission to access complaints outside your assigned ward.
@@ -1161,6 +1180,24 @@ components:
         active:
           type: boolean
           example: true
+        canForward:
+          type: boolean
+          example: true
+
+    WardForwardTargetsResponse:
+      type: object
+      required:
+        - canForward
+        - targets
+      properties:
+        canForward:
+          type: boolean
+          description: Whether the caller is permitted to forward this complaint in its current state
+          example: true
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/WardForwardTarget'
 
     FieldOfficerWorkloadItem:
       type: object
@@ -1179,7 +1216,12 @@ components:
           example: 4
         completedTodayCount:
           type: integer
+          description: RESOLVE actions submitted by the officer today in the tenant time zone
           example: 2
+        openFlagsCount:
+          type: integer
+          description: Total open integrity flags for this officer (number only, no types, severity, or verdicts)
+          example: 1
         lastSeenAt:
           type: string
           format: date-time
@@ -1634,13 +1676,11 @@ paths:
             format: uuid
       responses:
         '200':
-          description: List of forward target wards
+          description: List of forward target wards with permission flag
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/WardForwardTarget'
+                $ref: '#/components/schemas/WardForwardTargetsResponse'
         '401':
           $ref: '#/components/responses/401Error'
         '403':
@@ -2224,6 +2264,57 @@ paths:
                   message:
                     type: string
 
+  /devices/me:
+    get:
+      summary: Get device registration profile and presence for authenticated mobile session
+      description: Returns device metadata and status. Always updates lastSeenAt on the server.
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      responses:
+        '200':
+          description: Device metadata and status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, fingerprint, model, status]
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  fingerprint:
+                    type: string
+                  model:
+                    type: string
+                  osVersion:
+                    type: string
+                    nullable: true
+                  appVersion:
+                    type: string
+                    nullable: true
+                  status:
+                    $ref: '#/components/schemas/DeviceStatus'
+                  integrityVerdict:
+                    type: string
+                    nullable: true
+                  lastSeenAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  createdAt:
+                    type: string
+                    format: date-time
+                  updatedAt:
+                    type: string
+                    format: date-time
+        '401':
+          $ref: '#/components/responses/401Error'
+        '403':
+          $ref: '#/components/responses/403Error'
+        '404':
+          $ref: '#/components/responses/404Error'
+
   # ==========================================
   # COMPLAINTS (READ)
   # ==========================================
@@ -2584,10 +2675,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [reason]
               properties:
                 reason:
                   type: string
+                  description: Configured reason code (or use reasonCode)
+                reasonCode:
+                  type: string
+                  description: Configured reason code
                 attachmentId:
                   type: string
                   format: uuid
@@ -2595,6 +2689,7 @@ paths:
                 note:
                   type: string
                   nullable: true
+                  description: Optional free-text note providing extra context
       responses:
         '200':
           description: Returned to ward queue
@@ -2743,10 +2838,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [reason]
               properties:
                 reason:
                   type: string
+                  description: Configured reason code (or use reasonCode)
+                reasonCode:
+                  type: string
+                  description: Configured reason code
+                note:
+                  type: string
+                  nullable: true
+                  description: Optional free-text note providing extra context
                 expectedResumeDate:
                   type: string
                   format: date-time
@@ -2801,13 +2903,21 @@ paths:
           application/json:
             schema:
               type: object
-              required: [closureType, reason]
+              required: [closureType]
               properties:
                 closureType:
                   type: string
                   enum: [CLOSED_FAKE, CLOSED_DUPLICATE, CLOSED_NOT_IN_JURISDICTION]
                 reason:
                   type: string
+                  description: Configured reason code (or use reasonCode)
+                reasonCode:
+                  type: string
+                  description: Configured reason code
+                note:
+                  type: string
+                  nullable: true
+                  description: Optional free-text note providing extra context
                 duplicateOfComplaintId:
                   type: string
                   format: uuid
@@ -2878,10 +2988,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [reason]
               properties:
                 reason:
                   type: string
+                  description: Configured reason code (or use reasonCode)
+                reasonCode:
+                  type: string
+                  description: Configured reason code
+                note:
+                  type: string
+                  nullable: true
+                  description: Optional free-text note providing extra context
       responses:
         '200':
           description: Complaint reopened
