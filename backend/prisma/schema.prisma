@@ -241,6 +241,7 @@ model Device {
   status           DeviceStatus @default(PENDING)
   integrityVerdict String?
   lastSeenAt       DateTime?
+  fcmToken         String?      @unique
   createdAt        DateTime     @default(now())
   updatedAt        DateTime     @updatedAt
 

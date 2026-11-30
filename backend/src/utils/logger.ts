@@ -1,13 +1,15 @@
 import pino from 'pino';
 
 // Redact phone numbers, coordinates, tokens, signed URLs, passwords, OTPs
-const REDACTION_PATHS = [
+export const REDACTION_PATHS = [
   'req.headers.authorization',
   'req.headers["x-bot-signature"]',
   'req.headers["x-integrity-token"]',
   'req.body.code',
   'req.body.token',
   'req.body.password',
+  'req.body.fcmToken',
+  'req.body.fcm_token',
   'req.body.deviceIntegrityToken',
   'req.body.refreshToken',
   'req.body.citizenPhone',
@@ -16,7 +18,11 @@ const REDACTION_PATHS = [
   'req.body.longitude',
   'req.body.coords',
   'res.body.accessToken',
-  'res.body.refreshToken'
+  'res.body.refreshToken',
+  'res.body.fcmToken',
+  'res.body.fcm_token',
+  '*.fcmToken',
+  '*.fcm_token'
 ];
 
 export const logger = pino({

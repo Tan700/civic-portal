@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, TokenPayload } from '../security/auth.js';
 import { UserScope } from '../security/scope.js';
-import { Role } from '@prisma/client';
+import { Role, DeviceStatus } from '@prisma/client';
 import { prisma } from '../db/client.js';
 
 declare global {
@@ -13,7 +13,32 @@ declare global {
   }
 }
 
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
+// In-memory throttling map: deviceId -> last updated timestamp in ms
+const lastSeenThrottleMap = new Map<string, number>();
+
+function isPendingDeviceExempt(req: Request): boolean {
+  const rawUrl = req.originalUrl || (req.baseUrl ? `${req.baseUrl}${req.path}` : req.path) || '/';
+  const pathname = rawUrl.split('?')[0].replace(/\/+$/, '') || '/';
+
+  let normalizedPath = pathname;
+  if (normalizedPath.startsWith('/api/v1')) {
+    normalizedPath = normalizedPath.substring(7) || '/';
+  }
+
+  const allowlist: Array<{ method: string; path: string }> = [
+    { method: 'GET', path: '/devices/me' },
+    { method: 'POST', path: '/auth/refresh' },
+    { method: 'POST', path: '/auth/logout' }
+  ];
+
+  return allowlist.some(
+    (item) =>
+      req.method === item.method &&
+      (pathname === item.path || pathname === `/api/v1${item.path}` || normalizedPath === item.path)
+  );
+}
+
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({
@@ -27,6 +52,51 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
   try {
     const payload = verifyAccessToken(token);
     req.user = payload;
+
+    // Check device state if a device is attached to the session
+    if (payload.deviceId) {
+      const device = await prisma.device.findUnique({
+        where: { id: payload.deviceId },
+        select: { id: true, status: true, userId: true, tenantId: true }
+      });
+
+      if (!device || device.tenantId !== payload.tenantId) {
+        return res.status(401).json({
+          code: 'DEVICE_NOT_FOUND',
+          message: 'Device registration not found for session',
+          requestId: req.id
+        });
+      }
+
+      if (device.status === DeviceStatus.REVOKED) {
+        return res.status(403).json({
+          code: 'DEVICE_REVOKED',
+          message: 'Device registration has been revoked',
+          requestId: req.id
+        });
+      }
+
+      if (device.status === DeviceStatus.PENDING) {
+        if (!isPendingDeviceExempt(req)) {
+          return res.status(403).json({
+            code: 'DEVICE_PENDING_APPROVAL',
+            message: 'Device registration is pending approval by ward officer or administrator',
+            requestId: req.id
+          });
+        }
+      } else {
+        // Throttled lastSeenAt update (at most once per minute per device)
+        const now = Date.now();
+        const lastSeen = lastSeenThrottleMap.get(device.id) || 0;
+        if (now - lastSeen >= 60000) {
+          lastSeenThrottleMap.set(device.id, now);
+          await prisma.device.update({
+            where: { id: device.id },
+            data: { lastSeenAt: new Date(now) }
+          });
+        }
+      }
+    }
 
     // Build default UserScope from payload for quick checks; handlers can enrich via DB
     req.userScope = {

@@ -36,8 +36,12 @@ export function getEventsStream(req: Request, res: Response) {
   const keepAliveInterval = setInterval(() => {
     res.write(': keepalive\n\n');
   }, 15000);
+  keepAliveInterval.unref();
 
   req.on('close', () => {
+    clearInterval(keepAliveInterval);
+  });
+  res.on('finish', () => {
     clearInterval(keepAliveInterval);
   });
 }

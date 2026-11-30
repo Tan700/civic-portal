@@ -12,10 +12,17 @@ import adminRoutes from './modules/admin/adminRoutes.js';
 import reportsRoutes from './modules/reports/reportsRoutes.js';
 import eventsRoutes from './modules/events/eventsRoutes.js';
 import botRoutes from './modules/integrations/botRoutes.js';
+import configRoutes from './modules/config/configRoutes.js';
+import wardsRoutes from './modules/wards/wardsRoutes.js';
+import notificationsRoutes from './modules/notifications/notificationsRoutes.js';
 import { storageService } from './services/storageService.js';
+import { env } from './config/env.js';
 
 export function createApp(): Express {
   const app = express();
+
+  // Configure trust proxy from environment (default false, or boolean/hop count/subnet)
+  app.set('trust proxy', env.TRUST_PROXY);
 
   app.use(helmet());
   app.use(cors());
@@ -49,6 +56,9 @@ export function createApp(): Express {
   apiRouter.use(reportsRoutes);
   apiRouter.use(eventsRoutes);
   apiRouter.use(botRoutes);
+  apiRouter.use(configRoutes);
+  apiRouter.use(wardsRoutes);
+  apiRouter.use(notificationsRoutes);
 
   app.use('/api/v1', apiRouter);
 

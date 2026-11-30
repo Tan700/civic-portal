@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../db/client.js';
-import { clearSettingsCache } from '../../config/settings.js';
+import { clearSettingsCache, validateSettingValueShape } from '../../config/settings.js';
 import { Role } from '@prisma/client';
 
 export const createOrgNodeSchema = z.object({
@@ -282,6 +282,16 @@ export async function getSettings(req: Request, res: Response, next: NextFunctio
 export async function createSettingChangeRequest(req: Request, res: Response, next: NextFunction) {
   try {
     const { key, proposedValue } = req.body;
+
+    const validation = validateSettingValueShape(key, proposedValue);
+    if (!validation.valid) {
+      return res.status(400).json({
+        code: 'INVALID_SETTING_SHAPE',
+        message: validation.error,
+        requestId: req.id
+      });
+    }
+
     const cr = await prisma.configChangeRequest.create({
       data: {
         tenantId: req.userScope!.tenantId,

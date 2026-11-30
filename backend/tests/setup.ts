@@ -32,11 +32,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try {
-    await prisma.$disconnect();
-  } catch (err) {
-    console.error('Failed to disconnect prisma:', err);
-  }
-  try {
     if (fs.existsSync(testUploadDir)) {
       fs.rmSync(testUploadDir, { recursive: true, force: true });
     }

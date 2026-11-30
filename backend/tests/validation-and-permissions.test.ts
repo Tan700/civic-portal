@@ -115,7 +115,7 @@ describe('Comprehensive Input Validation & Permission Tests', () => {
 
     it('POST /complaints/:id/reveal-citizen-phone - Enforces mandatory reason and role permissions', async () => {
       const complaint = await prisma.complaint.findFirstOrThrow({
-        where: { tenantId: env.DEFAULT_TENANT_ID }
+        where: { tenantId: env.DEFAULT_TENANT_ID, citizenPhoneEncrypted: { startsWith: 'enc_' } }
       });
 
       // Field officer attempt: rejected with 403 Forbidden

@@ -8,6 +8,7 @@ export interface TokenPayload {
   tenantId: string;
   clientType: ClientType;
   roles: string[];
+  deviceId?: string;
 }
 
 export function generateAccessToken(payload: TokenPayload): string {

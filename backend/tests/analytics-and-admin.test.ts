@@ -12,6 +12,7 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
   let tenantId: string;
   let adminToken: string;
   let wardNodeId: string;
+  let botCreatedComplaintId: string;
 
   beforeAll(async () => {
     tenantId = env.DEFAULT_TENANT_ID;
@@ -71,6 +72,12 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
 
     expect(approveRes.status).toBe(200);
     expect(approveRes.body.success).toBe(true);
+
+    // Restore original setting so other parallel tests are unaffected
+    await prisma.configSetting.update({
+      where: { tenantId_key: { tenantId, key: 'geofence_radius_meters' } },
+      data: { value: '100' }
+    });
   });
 
   it('POST /reports & GET /reports/:id/download - Generates and downloads reports', async () => {
@@ -110,17 +117,14 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
     expect(res.status).toBe(201);
     expect(res.body.id).toBeDefined();
     expect(res.body.number).toBeDefined();
+    botCreatedComplaintId = res.body.id;
   });
 
   it('POST /integrations/bot/citizen-confirmation - Citizen reports issue NOT fixed reopens complaint and flags resolver', async () => {
-    const complaint = await prisma.complaint.findFirstOrThrow({
-      where: { tenantId }
-    });
-
     const res = await request(app)
       .post('/api/v1/integrations/bot/citizen-confirmation')
       .send({
-        complaintId: complaint.id,
+        complaintId: botCreatedComplaintId,
         fixed: false,
         comment: 'Waste was only half collected'
       });
@@ -132,7 +136,7 @@ describe('Analytics, Admin, Reports & Bot Integrations', () => {
     const flag = await prisma.integrityFlag.findFirst({
       where: {
         tenantId,
-        complaintId: complaint.id,
+        complaintId: botCreatedComplaintId,
         type: 'CITIZEN_REJECTED_RESOLUTION'
       }
     });

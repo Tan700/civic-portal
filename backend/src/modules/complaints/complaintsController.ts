@@ -5,7 +5,7 @@ import { buildComplaintScopeWhere, assertComplaintInScope } from '../../security
 import { hasAnyRole } from '../../security/permissions.js';
 import { computeSha256, computePerceptualHash } from '../../utils/hash.js';
 import { storageService } from '../../services/storageService.js';
-import { getSetting } from '../../config/settings.js';
+import { getSetting, getHoldReasons, getCannotResolveReasons, getClosureReasons, getReopenReasons } from '../../config/settings.js';
 import { ComplaintStatus, Role, Priority, ForwardStatus, ProposalStatus, OrgNode } from '@prisma/client';
 import { validateStatusTransition, logRejectedTransition, TransitionError } from '../../services/transitionValidator.js';
 
@@ -48,9 +48,12 @@ export const resolveSchema = z.object({
 });
 
 export const cannotResolveSchema = z.object({
-  reason: z.string().min(3),
+  reason: z.string().min(3).optional(),
+  reasonCode: z.string().min(3).optional(),
   attachmentId: z.string().uuid().optional(),
   note: z.string().optional()
+}).refine((data) => Boolean(data.reason || data.reasonCode), {
+  message: "Either 'reason' or 'reasonCode' is required"
 });
 
 export const reviewSchema = z.object({
@@ -69,14 +72,22 @@ export const forwardRespondSchema = z.object({
 });
 
 export const holdSchema = z.object({
-  reason: z.string().min(3),
+  reason: z.string().min(3).optional(),
+  reasonCode: z.string().min(3).optional(),
+  note: z.string().optional(),
   expectedResumeDate: z.string().datetime().optional()
+}).refine((data) => Boolean(data.reason || data.reasonCode), {
+  message: "Either 'reason' or 'reasonCode' is required"
 });
 
 export const closeSchema = z.object({
   closureType: z.enum(['CLOSED_FAKE', 'CLOSED_DUPLICATE', 'CLOSED_NOT_IN_JURISDICTION']),
-  reason: z.string().min(3),
+  reason: z.string().min(3).optional(),
+  reasonCode: z.string().min(3).optional(),
+  note: z.string().optional(),
   duplicateOfComplaintId: z.string().uuid().optional()
+}).refine((data) => Boolean(data.reason || data.reasonCode), {
+  message: "Either 'reason' or 'reasonCode' is required"
 });
 
 export const closeApproveSchema = z.object({
@@ -89,7 +100,11 @@ export const closeApproveSchema = z.object({
 });
 
 export const reopenSchema = z.object({
-  reason: z.string().min(3)
+  reason: z.string().min(3).optional(),
+  reasonCode: z.string().min(3).optional(),
+  note: z.string().optional()
+}).refine((data) => Boolean(data.reason || data.reasonCode), {
+  message: "Either 'reason' or 'reasonCode' is required"
 });
 
 export const escalateSchema = z.object({
@@ -1240,7 +1255,8 @@ export async function resolveComplaint(req: Request, res: Response, next: NextFu
 
 export async function cannotResolve(req: Request, res: Response, next: NextFunction) {
   try {
-    const { reason, note } = req.body;
+    const reason = (req.body.reasonCode || req.body.reason) as string;
+    const note = req.body.note as string | undefined;
     const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
@@ -1259,6 +1275,16 @@ export async function cannotResolve(req: Request, res: Response, next: NextFunct
       },
       reason
     });
+
+    // Validate reason code against configured list
+    const allowedCannotResolveReasons = await getCannotResolveReasons(prisma, complaint.tenantId);
+    if (!allowedCannotResolveReasons.includes(reason)) {
+      return res.status(400).json({
+        code: 'INVALID_REASON_CODE',
+        message: `Invalid cannot-resolve reason code '${reason}'. Allowed codes: ${allowedCannotResolveReasons.join(', ')}`,
+        requestId: req.id
+      });
+    }
 
     const prevStatus = complaint.currentStatus;
     const updateResult = await prisma.complaint.updateMany({
@@ -1428,6 +1454,23 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
       return res.status(400).json({
         code: 'INVALID_TRANSITION',
         message: 'Action blocked: Complaint already has a pending forward awaiting response',
+        requestId: req.id
+      });
+    }
+
+    // Validate targetWardNodeId: must be an active ward in the same tenant and different from current ward
+    const targetWard = await prisma.orgNode.findFirst({
+      where: {
+        id: targetWardNodeId,
+        tenantId: complaint.tenantId,
+        type: 'WARD',
+        active: true
+      }
+    });
+    if (!targetWard || targetWard.id === complaint.wardNodeId) {
+      return res.status(400).json({
+        code: 'INVALID_TARGET_WARD',
+        message: 'Target ward must be an active ward in the same tenant and different from current ward',
         requestId: req.id
       });
     }
@@ -1652,7 +1695,8 @@ export async function forwardComplaint(req: Request, res: Response, next: NextFu
 
 export async function holdComplaint(req: Request, res: Response, next: NextFunction) {
   try {
-    const { reason, expectedResumeDate } = req.body;
+    const reason = (req.body.reasonCode || req.body.reason) as string;
+    const { expectedResumeDate, note } = req.body;
     const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
@@ -1671,6 +1715,16 @@ export async function holdComplaint(req: Request, res: Response, next: NextFunct
       },
       reason
     });
+
+    // Validate reason code against configured list
+    const allowedHoldReasons = await getHoldReasons(prisma, complaint.tenantId);
+    if (!allowedHoldReasons.includes(reason)) {
+      return res.status(400).json({
+        code: 'INVALID_REASON_CODE',
+        message: `Invalid hold reason code '${reason}'. Allowed codes: ${allowedHoldReasons.join(', ')}`,
+        requestId: req.id
+      });
+    }
 
     const prevStatus = complaint.currentStatus;
     const updateResult = await prisma.complaint.updateMany({
@@ -1725,7 +1779,7 @@ export async function holdComplaint(req: Request, res: Response, next: NextFunct
         action: 'PUT_ON_HOLD',
         fromStatus: prevStatus,
         toStatus: ComplaintStatus.ON_HOLD,
-        reason
+        reason: note ? `${reason}: ${note}` : reason
       }
     });
 
@@ -1827,7 +1881,9 @@ export async function resumeComplaint(req: Request, res: Response, next: NextFun
 
 export async function closeComplaint(req: Request, res: Response, next: NextFunction) {
   try {
-    const { closureType, reason } = req.body;
+    const { closureType } = req.body;
+    const reason = (req.body.reasonCode || req.body.reason) as string;
+    const note = req.body.note as string | undefined;
     const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
@@ -1848,6 +1904,16 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
       },
       reason
     });
+
+    // Validate reason code against configured list
+    const allowedClosureReasons = await getClosureReasons(prisma, complaint.tenantId);
+    if (!allowedClosureReasons.includes(reason)) {
+      return res.status(400).json({
+        code: 'INVALID_REASON_CODE',
+        message: `Invalid closure reason code '${reason}'. Allowed codes: ${allowedClosureReasons.join(', ')}`,
+        requestId: req.id
+      });
+    }
 
     const prevStatus = complaint.currentStatus;
 
@@ -1952,7 +2018,7 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
         action: `CLOSED_${closureType}`,
         fromStatus: prevStatus,
         toStatus: targetStatus,
-        reason
+        reason: note ? `${reason}: ${note}` : reason
       }
     });
 
@@ -1968,7 +2034,8 @@ export async function closeComplaint(req: Request, res: Response, next: NextFunc
 
 export async function reopenComplaint(req: Request, res: Response, next: NextFunction) {
   try {
-    const { reason } = req.body;
+    const reason = (req.body.reasonCode || req.body.reason) as string;
+    const note = req.body.note as string | undefined;
     const complaint = await prisma.complaint.findUnique({ where: { id: req.params.id } });
     if (!complaint) return res.status(404).json({ code: 'NOT_FOUND', message: 'Complaint not found', requestId: req.id });
 
@@ -1987,6 +2054,16 @@ export async function reopenComplaint(req: Request, res: Response, next: NextFun
       },
       reason
     });
+
+    // Validate reason code against configured list
+    const allowedReopenReasons = await getReopenReasons(prisma, complaint.tenantId);
+    if (!allowedReopenReasons.includes(reason)) {
+      return res.status(400).json({
+        code: 'INVALID_REASON_CODE',
+        message: `Invalid reopen reason code '${reason}'. Allowed codes: ${allowedReopenReasons.join(', ')}`,
+        requestId: req.id
+      });
+    }
 
     const prevStatus = complaint.currentStatus;
     const updateResult = await prisma.complaint.updateMany({
@@ -2030,7 +2107,7 @@ export async function reopenComplaint(req: Request, res: Response, next: NextFun
         action: 'REOPENED',
         fromStatus: prevStatus,
         toStatus: ComplaintStatus.REOPENED,
-        reason
+        reason: note ? `${reason}: ${note}` : reason
       }
     });
 

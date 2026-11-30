@@ -329,8 +329,8 @@ describe('Part 1: PostGIS Geography & Spatial Query Decisions', () => {
   describe('7.5 Bot duplicate complaint detection with PostGIS ST_DWithin', () => {
     it('Auto-links complaints within 50m radius as CLOSED_DUPLICATE and keeps complaints outside 50m as SUBMITTED', async () => {
       // Use unique randomized coordinates isolated from any previous test runs
-      const baseLat = 19.6000 + Math.random() * 0.1;
-      const baseLon = 73.6000 + Math.random() * 0.1;
+      const baseLat = 21.0000 + ((Date.now() % 10000) * 0.01) + Math.random() * 0.05;
+      const baseLon = 75.0000 + ((Date.now() % 10000) * 0.01) + Math.random() * 0.05;
 
       // 1. First complaint submitted at base location
       const firstRes = await request(app)
@@ -390,6 +390,14 @@ describe('Part 1: PostGIS Geography & Spatial Query Decisions', () => {
 
       expect(farRes.status).toBe(201);
       expect(farRes.body.status).toBe('SUBMITTED');
+
+      // Resolve the test complaints so they don't act as duplicate seeds for subsequent test runs
+      await prisma.complaint.updateMany({
+        where: {
+          id: { in: [firstRes.body.id, dupRes.body.id, farRes.body.id] }
+        },
+        data: { currentStatus: ComplaintStatus.RESOLVED }
+      });
     });
   });
 

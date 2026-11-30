@@ -2,9 +2,9 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../db/client.js';
 import { smsService } from '../../services/smsService.js';
-import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../security/auth.js';
+import { generateAccessToken, generateRefreshToken, verifyRefreshToken, TokenPayload } from '../../security/auth.js';
 import { maskPhoneNumber } from '../../utils/logger.js';
-import { Role } from '@prisma/client';
+import { Role, DeviceStatus } from '@prisma/client';
 import { env } from '../../config/env.js';
 
 export const requestOtpSchema = z.object({
@@ -32,6 +32,11 @@ export const registerDeviceSchema = z.object({
   osVersion: z.string().optional(),
   appVersion: z.string().optional(),
   integrityToken: z.string().optional()
+});
+
+export const registerFcmTokenSchema = z.object({
+  fcmToken: z.string().min(10),
+  deviceId: z.string().uuid().optional()
 });
 
 // Fast in-memory OTP cache for instant reliable testing and dev
@@ -115,7 +120,8 @@ export async function verifyOtp(req: Request, res: Response, next: NextFunction)
       });
     }
 
-    // If mobile app login, check registered & approved device
+    // If mobile app login, attach device ID if device registered
+    let userDeviceId: string | undefined;
     if (clientType === 'MOBILE_APP' && deviceFingerprint) {
       const device = await prisma.device.findFirst({
         where: {
@@ -125,12 +131,8 @@ export async function verifyOtp(req: Request, res: Response, next: NextFunction)
         }
       });
 
-      if (device && device.status === 'REVOKED') {
-        return res.status(403).json({
-          code: 'FORBIDDEN',
-          message: 'Device registration has been revoked',
-          requestId: req.id
-        });
+      if (device) {
+        userDeviceId = device.id;
       }
     }
 
@@ -139,11 +141,12 @@ export async function verifyOtp(req: Request, res: Response, next: NextFunction)
       roles.push(Role.FIELD_OFFICER); // Default role for testing
     }
 
-    const payload = {
+    const payload: TokenPayload = {
       userId: user.id,
       tenantId: user.tenantId,
       clientType,
-      roles
+      roles,
+      deviceId: userDeviceId
     };
 
     const accessToken = generateAccessToken(payload);
@@ -183,18 +186,45 @@ export async function refreshTokenHandler(req: Request, res: Response, next: Nex
     const { refreshToken } = req.body;
     const payload = verifyRefreshToken(refreshToken);
 
+    // If refreshToken is bound to a device, check device status in database
+    if (payload.deviceId) {
+      const device = await prisma.device.findUnique({
+        where: { id: payload.deviceId },
+        select: { id: true, status: true, userId: true, tenantId: true }
+      });
+
+      if (!device || device.tenantId !== payload.tenantId) {
+        return res.status(401).json({
+          code: 'DEVICE_NOT_FOUND',
+          message: 'Device registration not found for session',
+          requestId: req.id
+        });
+      }
+
+      if (device.status === DeviceStatus.REVOKED) {
+        return res.status(403).json({
+          code: 'DEVICE_REVOKED',
+          message: 'Device registration has been revoked',
+          requestId: req.id
+        });
+      }
+      // PENDING and APPROVED devices are allowed to refresh
+    }
+
     const newAccessToken = generateAccessToken({
       userId: payload.userId,
       tenantId: payload.tenantId,
       clientType: payload.clientType,
-      roles: payload.roles
+      roles: payload.roles,
+      deviceId: payload.deviceId
     });
 
     const newRefreshToken = generateRefreshToken({
       userId: payload.userId,
       tenantId: payload.tenantId,
       clientType: payload.clientType,
-      roles: payload.roles
+      roles: payload.roles,
+      deviceId: payload.deviceId
     });
 
     return res.status(200).json({
@@ -303,10 +333,134 @@ export async function registerDevice(req: Request, res: Response, next: NextFunc
       }
     });
 
+    const accessToken = generateAccessToken({
+      userId: req.user!.userId,
+      tenantId: req.user!.tenantId,
+      clientType: req.user!.clientType,
+      roles: req.user!.roles,
+      deviceId: device.id
+    });
+
+    const refreshToken = generateRefreshToken({
+      userId: req.user!.userId,
+      tenantId: req.user!.tenantId,
+      clientType: req.user!.clientType,
+      roles: req.user!.roles,
+      deviceId: device.id
+    });
+
     return res.status(200).json({
       deviceId: device.id,
       status: device.status,
-      message: device.status === 'APPROVED' ? 'Device approved' : 'Device registered, pending approval'
+      message: device.status === 'APPROVED' ? 'Device approved' : 'Device registered, pending approval',
+      accessToken,
+      refreshToken
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getDeviceMe(req: Request, res: Response, next: NextFunction) {
+  try {
+    if (req.user?.clientType !== 'MOBILE_APP' || !req.user?.deviceId) {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Only mobile app sessions have an associated device',
+        requestId: req.id
+      });
+    }
+
+    const device = await prisma.device.findUnique({
+      where: { id: req.user.deviceId }
+    });
+
+    if (!device) {
+      return res.status(404).json({
+        code: 'DEVICE_NOT_FOUND',
+        message: 'Device record not found',
+        requestId: req.id
+      });
+    }
+
+    // Always update lastSeenAt from /devices/me and await it
+    const updatedDevice = await prisma.device.update({
+      where: { id: device.id },
+      data: { lastSeenAt: new Date() }
+    });
+
+    return res.status(200).json({
+      id: updatedDevice.id,
+      fingerprint: updatedDevice.fingerprint,
+      model: updatedDevice.model,
+      osVersion: updatedDevice.osVersion,
+      appVersion: updatedDevice.appVersion,
+      status: updatedDevice.status,
+      integrityVerdict: updatedDevice.integrityVerdict,
+      lastSeenAt: updatedDevice.lastSeenAt,
+      createdAt: updatedDevice.createdAt,
+      updatedAt: updatedDevice.updatedAt
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function registerFcmToken(req: Request, res: Response, next: NextFunction) {
+  try {
+    // Only app-type tokens may call it; portal tokens get 403
+    if (req.user?.clientType !== 'MOBILE_APP') {
+      return res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Only mobile app tokens may register push tokens',
+        requestId: req.id
+      });
+    }
+
+    // Identify device from authenticated session
+    const sessionDeviceId = req.user.deviceId;
+    if (!sessionDeviceId) {
+      return res.status(403).json({
+        code: 'DEVICE_REGISTRATION_REQUIRED',
+        message: 'No device associated with this mobile app session',
+        requestId: req.id
+      });
+    }
+
+    // Reject client-supplied deviceId that does not match session
+    const { fcmToken, deviceId: bodyDeviceId } = req.body;
+    if (bodyDeviceId && bodyDeviceId !== sessionDeviceId) {
+      return res.status(400).json({
+        code: 'DEVICE_MISMATCH',
+        message: 'Client-supplied deviceId does not match authenticated session',
+        requestId: req.id
+      });
+    }
+
+    // A token may belong to only one device record at a time:
+    // When saved, clear it from any other record in an atomic transaction
+    await prisma.$transaction(async (tx) => {
+      await tx.device.updateMany({
+        where: {
+          fcmToken,
+          id: { not: sessionDeviceId }
+        },
+        data: { fcmToken: null }
+      });
+
+      await tx.device.update({
+        where: { id: sessionDeviceId },
+        data: {
+          fcmToken,
+          lastSeenAt: new Date()
+        }
+      });
+    });
+
+    // Never return the token in any response
+    return res.status(200).json({
+      success: true,
+      registeredAt: new Date().toISOString()
     });
   } catch (error) {
     next(error);
