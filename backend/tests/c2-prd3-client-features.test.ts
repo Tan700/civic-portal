@@ -4,7 +4,12 @@ import { createApp } from '../src/app.js';
 import { prisma } from '../src/db/client.js';
 import { Role, ComplaintStatus, DeviceStatus, FlagStatus } from '@prisma/client';
 import { generateAccessToken, generateRefreshToken } from '../src/security/auth.js';
-import { getHoldReasons } from '../src/config/settings.js';
+import {
+  getHoldReasons,
+  getCannotResolveReasons,
+  getClosureReasons,
+  getReopenReasons
+} from '../src/config/settings.js';
 
 function generateTokens(payload: {
   userId: string;
@@ -589,6 +594,138 @@ describe('PRD 3 & Section 8 Client Endpoints & Security Enhancements', () => {
       expect(res.body.code).toBe('INVALID_REASON_CODE');
     });
 
+    it('enforces canonical reasonCode and deprecated reason fallback across hold, cannot-resolve, close, and reopen', async () => {
+      const [cannotResolveReasons, closureReasons, reopenReasons] = await Promise.all([
+        getCannotResolveReasons(prisma, tenantId),
+        getClosureReasons(prisma, tenantId),
+        getReopenReasons(prisma, tenantId)
+      ]);
+      const subtype = await prisma.subtype.findFirstOrThrow({ where: { tenantId } });
+      const dept = await prisma.department.findFirstOrThrow({ where: { tenantId } });
+
+      // 1. Missing both reasonCode and reason -> 400 VALIDATION_ERROR on hold, cannot-resolve, close, reopen
+      for (const [endpoint, body, token] of [
+        ['hold', {}, portalWardOfficerToken],
+        ['cannot-resolve', {}, appFieldOfficerToken],
+        ['close', { closureType: 'CLOSED_FAKE' }, portalWardOfficerToken],
+        ['reopen', {}, portalWardOfficerToken]
+      ] as const) {
+        const missingRes = await request(app)
+          .post(`/api/v1/complaints/${testComplaint.id}/${endpoint}`)
+          .set('Authorization', `Bearer ${token}`)
+          .set('x-assigned-wards', ward101.id)
+          .send(body);
+        expect(missingRes.status).toBe(400);
+        expect(missingRes.body.code).toBe('VALIDATION_ERROR');
+      }
+
+      // 2. cannot-resolve accepts canonical reasonCode
+      const cannotResolveComplaint = await prisma.complaint.create({
+        data: {
+          tenantId,
+          number: `TST-CR-CODE-${Date.now()}`,
+          citizenReference: `CR-CODE-${Date.now()}`,
+          citizenPhoneMasked: '+91 ****** 9998',
+          citizenPhoneEncrypted: 'enc_9888899998',
+          categoryId: subtype.categoryId,
+          subtypeId: subtype.id,
+          departmentId: dept.id,
+          description: 'Cannot resolve reasonCode test',
+          addressText: 'Kadamba Circle',
+          latitude: 19.01,
+          longitude: 73.01,
+          wardNodeId: ward101.id,
+          currentOwnerId: fieldOfficerUser.id,
+          currentStatus: ComplaintStatus.ASSIGNED,
+          forwardCount: 0
+        }
+      });
+
+      const crSuccess = await request(app)
+        .post(`/api/v1/complaints/${cannotResolveComplaint.id}/cannot-resolve`)
+        .set('Authorization', `Bearer ${appFieldOfficerToken}`)
+        .set('x-assigned-wards', ward101.id)
+        .send({ reasonCode: cannotResolveReasons[0], note: 'Blocked gate' });
+      expect(crSuccess.status).toBe(200);
+      expect(crSuccess.body.status).toBe(ComplaintStatus.SUBMITTED);
+
+      // 3. close: invalid reasonCode -> INVALID_REASON_CODE; canonical reasonCode -> 200; deprecated reason -> 200
+      const commissionerToken = generateTokens({
+        userId: superAdminUser.id,
+        tenantId,
+        phone: superAdminUser.phone,
+        roles: [Role.COMMISSIONER],
+        clientType: 'PORTAL'
+      }).accessToken;
+
+      const closeBad = await request(app)
+        .post(`/api/v1/complaints/${testComplaint.id}/close`)
+        .set('Authorization', `Bearer ${commissionerToken}`)
+        .send({ closureType: 'CLOSED_FAKE', reasonCode: 'BOGUS_CLOSE_REASON' });
+      expect(closeBad.status).toBe(400);
+      expect(closeBad.body.code).toBe('INVALID_REASON_CODE');
+
+      const closeComplaint = await prisma.complaint.create({
+        data: {
+          tenantId,
+          number: `TST-CLOSE-CODE-${Date.now()}`,
+          citizenReference: `CR-CLS-${Date.now()}`,
+          citizenPhoneMasked: '+91 ****** 9997',
+          citizenPhoneEncrypted: 'enc_9888899997',
+          categoryId: subtype.categoryId,
+          subtypeId: subtype.id,
+          departmentId: dept.id,
+          description: 'Close reasonCode test',
+          addressText: 'Kadamba Circle',
+          latitude: 19.01,
+          longitude: 73.01,
+          wardNodeId: ward101.id,
+          currentStatus: ComplaintStatus.SUBMITTED,
+          forwardCount: 0
+        }
+      });
+
+      const closeCanon = await request(app)
+        .post(`/api/v1/complaints/${closeComplaint.id}/close`)
+        .set('Authorization', `Bearer ${commissionerToken}`)
+        .send({ closureType: 'CLOSED_FAKE', reasonCode: closureReasons[0], note: 'Verified duplicate/fake' });
+      expect(closeCanon.status).toBe(200);
+      expect(closeCanon.body.status).toBe(ComplaintStatus.CLOSED_FAKE);
+
+      // 4. reopen: invalid reasonCode -> INVALID_REASON_CODE; canonical reasonCode -> 200; deprecated reason -> 200
+      const reopenBad = await request(app)
+        .post(`/api/v1/complaints/${closeComplaint.id}/reopen`)
+        .set('Authorization', `Bearer ${portalWardOfficerToken}`)
+        .set('x-assigned-wards', ward101.id)
+        .send({ reasonCode: 'BOGUS_REOPEN_REASON' });
+      expect(reopenBad.status).toBe(400);
+      expect(reopenBad.body.code).toBe('INVALID_REASON_CODE');
+
+      const reopenCanon = await request(app)
+        .post(`/api/v1/complaints/${closeComplaint.id}/reopen`)
+        .set('Authorization', `Bearer ${portalWardOfficerToken}`)
+        .set('x-assigned-wards', ward101.id)
+        .send({ reasonCode: reopenReasons[0], note: 'Reopening via canonical reasonCode' });
+      expect(reopenCanon.status).toBe(200);
+      expect(reopenCanon.body.status).toBe(ComplaintStatus.REOPENED);
+
+      // Deprecated reason alias still works on close & reopen
+      const closeDeprecated = await request(app)
+        .post(`/api/v1/complaints/${closeComplaint.id}/close`)
+        .set('Authorization', `Bearer ${commissionerToken}`)
+        .send({ closureType: 'CLOSED_NOT_IN_JURISDICTION', reason: closureReasons[0] });
+      expect(closeDeprecated.status).toBe(200);
+      expect(closeDeprecated.body.status).toBe(ComplaintStatus.CLOSED_NOT_IN_JURISDICTION);
+
+      const reopenDeprecated = await request(app)
+        .post(`/api/v1/complaints/${closeComplaint.id}/reopen`)
+        .set('Authorization', `Bearer ${portalWardOfficerToken}`)
+        .set('x-assigned-wards', ward101.id)
+        .send({ reason: reopenReasons[0] });
+      expect(reopenDeprecated.status).toBe(200);
+      expect(reopenDeprecated.body.status).toBe(ComplaintStatus.REOPENED);
+    });
+
     it('safely falls back to defaults when stored reason list JSON is malformed without 500 error', async () => {
       // Corrupt the hold_reasons setting in DB
       await prisma.configSetting.upsert({
@@ -962,10 +1099,12 @@ describe('PRD 3 & Section 8 Client Endpoints & Security Enhancements', () => {
       // Current ward (ward101) must NOT be in targets
       expect(targets.find((t: any) => t.id === ward101.id)).toBeUndefined();
 
-      // Target ward102 should be in targets
+      // Target ward102 should be in targets, and target items must NOT include per-item canForward
       const targetWard = targets.find((t: any) => t.id === ward102.id);
       expect(targetWard).toBeDefined();
       expect(targetWard.zoneName).toBeDefined();
+      expect(targetWard.canForward).toBeUndefined();
+      expect(targets.every((t: any) => !('canForward' in t))).toBe(true);
 
       // 2. Forwarding to a non-returned target (current ward) must be rejected with 400
       const failRes = await request(app)

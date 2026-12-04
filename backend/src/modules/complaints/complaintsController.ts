@@ -53,7 +53,7 @@ export const cannotResolveSchema = z.object({
   attachmentId: z.string().uuid().optional(),
   note: z.string().optional()
 }).refine((data) => Boolean(data.reason || data.reasonCode), {
-  message: "Either 'reason' or 'reasonCode' is required"
+  message: "Either 'reasonCode' or deprecated 'reason' is required"
 });
 
 export const reviewSchema = z.object({
@@ -77,7 +77,7 @@ export const holdSchema = z.object({
   note: z.string().optional(),
   expectedResumeDate: z.string().datetime().optional()
 }).refine((data) => Boolean(data.reason || data.reasonCode), {
-  message: "Either 'reason' or 'reasonCode' is required"
+  message: "Either 'reasonCode' or deprecated 'reason' is required"
 });
 
 export const closeSchema = z.object({
@@ -87,7 +87,7 @@ export const closeSchema = z.object({
   note: z.string().optional(),
   duplicateOfComplaintId: z.string().uuid().optional()
 }).refine((data) => Boolean(data.reason || data.reasonCode), {
-  message: "Either 'reason' or 'reasonCode' is required"
+  message: "Either 'reasonCode' or deprecated 'reason' is required"
 });
 
 export const closeApproveSchema = z.object({
@@ -104,7 +104,7 @@ export const reopenSchema = z.object({
   reasonCode: z.string().min(3).optional(),
   note: z.string().optional()
 }).refine((data) => Boolean(data.reason || data.reasonCode), {
-  message: "Either 'reason' or 'reasonCode' is required"
+  message: "Either 'reasonCode' or deprecated 'reason' is required"
 });
 
 export const escalateSchema = z.object({

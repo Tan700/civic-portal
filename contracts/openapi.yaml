@@ -64,6 +64,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    500Error:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
 
   parameters:
     IdempotencyKey:
@@ -91,27 +97,6 @@ components:
       description: Unique identifier of the complaint.
 
   schemas:
-    ErrorCode:
-      type: string
-      description: Standard application error code
-      enum:
-        - UNAUTHORIZED
-        - FORBIDDEN
-        - NOT_FOUND
-        - VALIDATION_ERROR
-        - INVALID_TRANSITION
-        - FORWARD_LIMIT_REACHED
-        - GEOFENCE_BREACH
-        - IDEMPOTENCY_KEY_REUSED
-        - DEVICE_PENDING_APPROVAL
-        - DEVICE_REVOKED
-        - DEVICE_MISMATCH
-        - DEVICE_NOT_FOUND
-        - INVALID_REASON_CODE
-        - INVALID_TARGET_WARD
-        - TOO_MANY_REQUESTS
-        - INTERNAL_SERVER_ERROR
-
     ErrorResponse:
       type: object
       required:
@@ -120,7 +105,17 @@ components:
         - requestId
       properties:
         code:
-          $ref: '#/components/schemas/ErrorCode'
+          type: string
+          description: >
+            Machine-readable application error code emitted by the server:
+            UNAUTHORIZED, FORBIDDEN, NOT_FOUND, VALIDATION_ERROR, INTERNAL_ERROR,
+            IDEMPOTENCY_KEY_REUSED, CONCURRENT_REQUEST, DEVICE_NOT_FOUND, DEVICE_REVOKED,
+            DEVICE_PENDING_APPROVAL, DEVICE_REGISTRATION_REQUIRED, DEVICE_MISMATCH,
+            INVALID_SETTING_SHAPE, INVALID_TRANSITION, INVALID_ASSIGNEE, GEOFENCE_BREACH,
+            MOCK_LOCATION_REJECTED, MISSING_EVIDENCE, INVALID_REASON_CODE, INVALID_TARGET_WARD,
+            FORWARD_LIMIT_REACHED, FILE_REQUIRED, INVALID_ACTION, INVALID_METADATA,
+            TOO_MANY_REQUESTS.
+          example: FORBIDDEN
         message:
           type: string
           example: You do not have permission to access complaints outside your assigned ward.
@@ -1180,9 +1175,6 @@ components:
         active:
           type: boolean
           example: true
-        canForward:
-          type: boolean
-          example: true
 
     WardForwardTargetsResponse:
       type: object
@@ -1477,6 +1469,37 @@ components:
 paths:
 
   # ==========================================
+  # HEALTH CHECK (ROOT ROUTER)
+  # ==========================================
+  /health:
+    servers:
+      - url: /
+        description: Root server (mounted outside /api/v1)
+    get:
+      summary: Service health check
+      description: Additive, unauthenticated liveness endpoint mounted on the root Express router (outside /api/v1).
+      security: []
+      x-roles: [PUBLIC]
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - time
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  time:
+                    type: string
+                    format: date-time
+                    example: "2026-12-03T13:00:00.000Z"
+
+  # ==========================================
   # CLIENT CONFIG & UNATHENTICATED BRANDING
   # ==========================================
   /config/client:
@@ -1657,7 +1680,9 @@ paths:
   /wards/forward-targets:
     get:
       summary: Lookup wards available for complaint forwarding
-      description: Returns active destination wards excluding the current ward, with zone context and forwarding limits.
+      description: >
+        Returns active destination wards excluding the current ward, with zone context and forwarding permission flag.
+        Breaking change: response is an object `{ canForward, targets }` rather than a top-level array, and per-item `canForward` on `WardForwardTarget` has been removed.
       security:
         - BearerAuth: []
       x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER, SUPER_ADMIN]
@@ -2485,6 +2510,113 @@ paths:
           $ref: '#/components/responses/403Error'
         '404':
           $ref: '#/components/responses/404Error'
+    post:
+      summary: Upload evidence attachment with physical metadata
+      description: >
+        Multipart upload (`multipart/form-data`) using Multer `upload.single('file')` for an evidence photo and its capture metadata.
+        Size and type limits: Multer enforces a maximum file size of 10 MB (`10 * 1024 * 1024` bytes); files exceeding 10 MB raise `MulterError` (`LIMIT_FILE_SIZE`), which currently flows through `errorHandler` and returns `500 INTERNAL_ERROR`. Evidence uploads are intended to be images (JPEG/PNG per `allowed_upload_mime_types` client config), though Multer does not currently configure a `fileFilter` to reject non-image MIME types at upload time.
+        Validation: Path parameter `id` is validated as a UUID (`complaintIdParamSchema` -> `400 VALIDATION_ERROR`). Multipart body fields are parsed directly in `uploadEvidence` without a Zod body schema: `kind` must match `AttachmentKind` (`CITIZEN_PHOTO`, `BEFORE_PHOTO`, `AFTER_PHOTO`, `AUDIT_PHOTO`); `latitude`, `longitude`, and `accuracy` are coerced with `Number(...) || null`; `mockLocationFlag` accepts `'true'` or `true` (default `false`); `capturedAtDevice` defaults to server receive time if omitted; `deviceIntegrityToken` and `clientSha256` are accepted in the payload (redacted/ignored for hashing because the server computes authoritative `sha256` and `perceptualHash`).
+        Duplicate photo handling: An exact SHA-256 match within the same tenant does not fail the upload; instead, the server creates an `OPEN` `PHOTO_REUSE` integrity flag (`HIGH` severity) and still saves the attachment and returns `201`.
+        Geofence & missing-evidence checks: This upload endpoint does not enforce geofence (`GEOFENCE_BREACH`) or `BEFORE_PHOTO`/`AFTER_PHOTO` completeness (`MISSING_EVIDENCE`); those checks are enforced on `POST /complaints/{id}/checkin` and `POST /complaints/{id}/resolve`.
+      security:
+        - BearerAuth: []
+      x-roles: [FIELD_OFFICER, WARD_OFFICER]
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+                - file
+                - kind
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: Evidence image file uploaded in the `file` multipart field (max 10 MB; intended JPEG/PNG).
+                kind:
+                  $ref: '#/components/schemas/AttachmentKind'
+                latitude:
+                  type: number
+                  format: double
+                  nullable: true
+                  description: GPS latitude captured by the device.
+                  example: 19.1201
+                longitude:
+                  type: number
+                  format: double
+                  nullable: true
+                  description: GPS longitude captured by the device.
+                  example: 73.0101
+                accuracy:
+                  type: number
+                  nullable: true
+                  description: GPS accuracy in meters.
+                  example: 5.2
+                mockLocationFlag:
+                  type: boolean
+                  default: false
+                  description: Whether mock location was detected on the device (`true` or `'true'`).
+                  example: false
+                deviceIntegrityToken:
+                  type: string
+                  nullable: true
+                  description: Optional device attestation/integrity token (redacted from logs).
+                  example: "eyJhbGciOiJFUzI1NiJ9.device-integrity-verdict"
+                capturedAtDevice:
+                  type: string
+                  format: date-time
+                  description: Device capture timestamp (ISO-8601); defaults to server receive time if omitted.
+                  example: "2026-12-03T08:15:30.000Z"
+                clientSha256:
+                  type: string
+                  description: Client-computed SHA-256 hex digest of the image (advisory; server computes authoritative sha256).
+                  example: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      responses:
+        '201':
+          description: Evidence attachment recorded and signed URL returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplaintAttachment'
+              example:
+                id: "7a1d8c22-4f9e-4c6a-9f1b-3d7e2a8c9012"
+                kind: "BEFORE_PHOTO"
+                signedUrl: "/api/v1/storage/9c4f1d2e-0a11-4b22-8c33-112233445566.jpg?expires=1796307330&sig=4f8a..."
+                sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                perceptualHash: "a1b2c3d4e5f60718"
+                latitude: 19.1201
+                longitude: 73.0101
+                accuracy: 5.2
+                mockLocationFlag: false
+                deviceId: null
+                capturedAtDevice: "2026-12-03T08:15:30.000Z"
+                receivedAtServer: "2026-12-03T08:15:32.140Z"
+        '400':
+          description: Missing `file` multipart upload (`FILE_REQUIRED`) or invalid complaint UUID (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: FILE_REQUIRED
+                message: Evidence image file must be uploaded
+                requestId: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+        '401':
+          description: Missing/invalid JWT (`UNAUTHORIZED`) or missing session device (`DEVICE_NOT_FOUND`).
+          $ref: '#/components/responses/401Error'
+        '403':
+          description: Insufficient role or complaint outside scope (`FORBIDDEN`), revoked device (`DEVICE_REVOKED`), or unapproved device (`DEVICE_PENDING_APPROVAL`).
+          $ref: '#/components/responses/403Error'
+        '404':
+          description: Complaint not found (`NOT_FOUND`).
+          $ref: '#/components/responses/404Error'
+        '500':
+          description: Unexpected error, invalid Prisma `AttachmentKind` value, or unhandled Multer limit error such as `LIMIT_FILE_SIZE` when exceeding 10 MB (`INTERNAL_ERROR`).
+          $ref: '#/components/responses/500Error'
 
   # ==========================================
   # COMPLAINTS (ACTIONS / MUTATIONS)
@@ -2663,6 +2795,7 @@ paths:
   /complaints/{id}/cannot-resolve:
     post:
       summary: Field officer marks complaint as cannot resolve
+      description: Returns complaint to the ward queue. Supply canonical `reasonCode` (deprecated `reason` alias is accepted for backward compatibility).
       security:
         - BearerAuth: []
       x-roles: [FIELD_OFFICER]
@@ -2676,12 +2809,14 @@ paths:
             schema:
               type: object
               properties:
-                reason:
-                  type: string
-                  description: Configured reason code (or use reasonCode)
                 reasonCode:
                   type: string
-                  description: Configured reason code
+                  description: Canonical configured cannot-resolve reason code (required unless deprecated `reason` is supplied).
+                  example: SITE_INACCESSIBLE
+                reason:
+                  type: string
+                  deprecated: true
+                  description: Deprecated alias for `reasonCode`. Use `reasonCode` in new clients.
                 attachmentId:
                   type: string
                   format: uuid
@@ -2826,6 +2961,7 @@ paths:
   /complaints/{id}/hold:
     post:
       summary: Put complaint on hold
+      description: Places complaint on hold using a configured hold reason. Supply canonical `reasonCode` (deprecated `reason` alias is accepted for backward compatibility).
       security:
         - BearerAuth: []
       x-roles: [WARD_OFFICER]
@@ -2839,12 +2975,14 @@ paths:
             schema:
               type: object
               properties:
-                reason:
-                  type: string
-                  description: Configured reason code (or use reasonCode)
                 reasonCode:
                   type: string
-                  description: Configured reason code
+                  description: Canonical configured hold reason code (required unless deprecated `reason` is supplied).
+                  example: AWAITING_MATERIALS
+                reason:
+                  type: string
+                  deprecated: true
+                  description: Deprecated alias for `reasonCode`. Use `reasonCode` in new clients.
                 note:
                   type: string
                   nullable: true
@@ -2891,6 +3029,7 @@ paths:
   /complaints/{id}/close:
     post:
       summary: Propose or execute complaint closure (Fake, Duplicate, Not in jurisdiction)
+      description: Closes complaint or creates a closure proposal when second approval is required. Supply canonical `reasonCode` (deprecated `reason` alias is accepted for backward compatibility).
       security:
         - BearerAuth: []
       x-roles: [WARD_OFFICER]
@@ -2908,12 +3047,14 @@ paths:
                 closureType:
                   type: string
                   enum: [CLOSED_FAKE, CLOSED_DUPLICATE, CLOSED_NOT_IN_JURISDICTION]
-                reason:
-                  type: string
-                  description: Configured reason code (or use reasonCode)
                 reasonCode:
                   type: string
-                  description: Configured reason code
+                  description: Canonical configured closure reason code (required unless deprecated `reason` is supplied).
+                  example: FAKE_COMPLAINT
+                reason:
+                  type: string
+                  deprecated: true
+                  description: Deprecated alias for `reasonCode`. Use `reasonCode` in new clients.
                 note:
                   type: string
                   nullable: true
@@ -2976,6 +3117,7 @@ paths:
   /complaints/{id}/reopen:
     post:
       summary: Reopen a resolved or closed complaint
+      description: Reopens a resolved, rejected, or closed complaint. Supply canonical `reasonCode` (deprecated `reason` alias is accepted for backward compatibility).
       security:
         - BearerAuth: []
       x-roles: [WARD_OFFICER, ZONE_OFFICER, COMMISSIONER]
@@ -2989,12 +3131,14 @@ paths:
             schema:
               type: object
               properties:
-                reason:
-                  type: string
-                  description: Configured reason code (or use reasonCode)
                 reasonCode:
                   type: string
-                  description: Configured reason code
+                  description: Canonical configured reopen reason code (required unless deprecated `reason` is supplied).
+                  example: INCOMPLETE_RESOLUTION
+                reason:
+                  type: string
+                  deprecated: true
+                  description: Deprecated alias for `reasonCode`. Use `reasonCode` in new clients.
                 note:
                   type: string
                   nullable: true
