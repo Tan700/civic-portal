@@ -1,0 +1,53 @@
+:root {
+  /* PRD Section 3 Core Colour Tokens */
+  --bg: #F6F7F9;
+  --surface: #FFFFFF;
+  --surface-muted: #F0F2F5;
+  --border: #E2E5EA;
+  --text: #0F1B2D;
+  --text-muted: #5B6676;
+  --primary: #12355B;
+  --primary-hover: #0D2A4A;
+  --primary-subtle: #E8EEF5;
+  --text-on-primary: #FFFFFF;
+
+  /* Semantic Status Tokens */
+  --success: #1F7A4D;
+  --success-subtle: #EAF4EE;
+  --warning: #B7791F;
+  --warning-text: #7A4E0F;
+  --warning-subtle: #FDF6E7;
+  --danger: #B42318;
+  --danger-subtle: #FDECEB;
+  --info: #1D5FA8;
+  --info-subtle: #EBF2FA;
+
+  /* Elevation & Overlay (single soft popover shadow level per PRD §3) */
+  --shadow-popover: 0 4px 12px rgba(15, 27, 45, 0.08);
+  --backdrop: rgba(15, 27, 45, 0.45);
+
+  /* Typography */
+  --font-sans: "Inter", "Noto Sans Devanagari", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 2rem;
+
+  /* Layout & Shape (4px grid; multiples of 8 for layout) */
+  --sidebar-width: 232px;
+  --sidebar-collapsed-width: 64px;
+  --topbar-height: 56px;
+  --content-max-width: 1440px;
+  --control-height: 40px;
+  --radius-control: 6px;
+  --radius-card: 10px;
+  --radius-pill: 9999px;
+
+  /* Focus & Motion */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --motion-duration: 175ms;
+  --motion-easing: cubic-bezier(0.2, 0, 0, 1);
+}

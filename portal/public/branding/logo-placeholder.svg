@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40" fill="none" role="img" aria-label="Municipal Civic Portal Placeholder Emblem">
+  <rect x="2" y="2" width="36" height="36" rx="8" stroke="currentColor" stroke-width="2" />
+  <path d="M10 29H30" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+  <path d="M12 25V17M20 25V17M28 25V17" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+  <path d="M9 17L20 10L31 17H9Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+</svg>

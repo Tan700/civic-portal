@@ -1,0 +1,29 @@
+{
+  "app": {
+    "[project]/src/app/(auth)/login/page": [],
+    "[project]/src/app/(portal)/admin/catalogue/page": [],
+    "[project]/src/app/(portal)/admin/devices/page": [],
+    "[project]/src/app/(portal)/admin/organisation/page": [],
+    "[project]/src/app/(portal)/admin/settings/page": [],
+    "[project]/src/app/(portal)/admin/sla-escalation/page": [],
+    "[project]/src/app/(portal)/admin/templates/page": [],
+    "[project]/src/app/(portal)/admin/users/page": [],
+    "[project]/src/app/(portal)/audit-log/page": [],
+    "[project]/src/app/(portal)/complaints/all/page": [],
+    "[project]/src/app/(portal)/complaints/page": [],
+    "[project]/src/app/(portal)/complaints/review/page": [],
+    "[project]/src/app/(portal)/integrity/audits/page": [],
+    "[project]/src/app/(portal)/integrity/flags/page": [],
+    "[project]/src/app/(portal)/monitoring/map/page": [],
+    "[project]/src/app/(portal)/monitoring/performance/page": [],
+    "[project]/src/app/(portal)/monitoring/sla/page": [],
+    "[project]/src/app/(portal)/overview/page": [],
+    "[project]/src/app/(portal)/reports/page": [],
+    "[project]/src/app/_not-found/page": [],
+    "[project]/src/app/accessibility/page": [],
+    "[project]/src/app/forbidden/page": []
+  },
+  "appUsingSizeAdjust": true,
+  "pages": {},
+  "pagesUsingSizeAdjust": false
+}
